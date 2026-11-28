@@ -37,7 +37,7 @@ All measurements use `studio_00500.safetensors` (`sha256: 474d0f4be9db7bd18a4a8c
 | `16×1024×1024` (289 tiles) | 187,066 ms | — | 36,119 ms | **13,490 ms** | **13.87×** | — | **2.68×** |
 | `16×2048×2048` (1,089 tiles) | ~698 s (est.) | — | ~136 s (est.) | **50,022 ms** | **~13.95×** | — | **~2.72×** |
 
-Note on `ink/model/studio/worker.py`: on Turing (`sm_75`) under PyTorch 2.14+cu130, `torch.cuda.is_bf16_supported()` returns `True` via software BF16 emulation even though `sm_75` has no native BF16 Tensor Cores, making the shipped `worker.py` 5.07× slower and 9× noisier than explicit `torch.float16`. Even against native cuDNN `torch.float16`, `studio_cuda` is **2.68–2.69× faster** and **5.3× closer to FP32**.
+Note on `ink/model/studio/worker.py`: the `worker.py` column above measured the earlier BF16 default on Turing (`sm_75`) under PyTorch 2.14+cu130, where `torch.cuda.is_bf16_supported()` returned `True` via software BF16 emulation (5.07× slower and 9× noisier than `torch.float16`). `worker.py` now defaults to `torch.float16` on CUDA (configurable via `HERCULEX_PRECISION`); against native cuDNN `torch.float16`, `studio_cuda` is **2.68–2.69× faster** and **5.3× closer to FP32**.
 
 ### Scientific Output Equivalence vs True PyTorch FP32 (`PHercParis4`, `20230827161847`, `16×512×512`, 51,331 ink pixels `≥ 0.5`)
 

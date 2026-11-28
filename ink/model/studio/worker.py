@@ -108,9 +108,11 @@ def folded(model):
 
 
 def autocast_for(device):
+    precision = os.environ.get("HERCULEX_PRECISION", "float16")
+    if precision == "float32":
+        return contextlib.nullcontext()
     if device.type == "cuda":
-        major, _ = torch.cuda.get_device_capability(device)
-        dtype = torch.bfloat16 if major >= 8 and torch.cuda.is_bf16_supported() else torch.float16
+        dtype = torch.bfloat16 if precision == "bfloat16" else torch.float16
         return torch.autocast("cuda", dtype=dtype)
     if device.type == "mps":
         return torch.autocast("mps", dtype=torch.float16)

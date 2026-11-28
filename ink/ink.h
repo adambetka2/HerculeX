@@ -738,6 +738,12 @@ void model_digest(Arena *a, const Model *m, char *out) {
     for (int k = 0; k < 4; k++) {
         ink_hash_file(c, fmt(a, "%s/%s", HOME, sources[k]));
     }
+    if (!strcmp(m->backend, "studio")) {
+        const char *precision = env("HERCULEX_PRECISION", "float16");
+        if (strcmp(precision, "float16") != 0) {
+            need(EVP_DigestUpdate(c, precision, strlen(precision)), "cannot hash Studio precision");
+        }
+    }
     u8 d[32];
     need(EVP_DigestUpdate(c, SAMPLING, strlen(SAMPLING)) && EVP_DigestFinal_ex(c, d, NULL),
         "cannot finish ink model hash");
