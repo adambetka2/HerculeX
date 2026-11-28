@@ -24,6 +24,7 @@ Writes per-piece scan images and ink maps to `unwrapping/level/SCROLL/SCAN/faces
 | `HERCULEX_INK_MODEL` | `reader-v3` | Selects an ink model from `./run.sh models`. |
 | `HERCULEX_PRECISION` | `float16` | Studio CUDA autocast precision (`float16`, `bfloat16`, or `float32`). |
 | `HERCULEX_STUDIO_BATCH` | `8` (`1` on MPS) | Number of `128×128` windows per Studio forward pass. |
+| `HERCULEX_STUDIO_CONV` | unset | `inkconv3d` runs Studio's CUDA forward pass on the kernels of the separately installed `inkconv3d` package. |
 | `HERCULEX_WINDOWS` | `stacks/level/` in outputs | Directory for saved layer stacks. |
 | `HERCULEX_KEEP_STACKS` | `1` | Set to `0` to skip saving layer stacks. |
 | `HERCULEX_KEEP_BRICKS` | unset | Set to `1` to retain per-unit CT stores after reading. |
