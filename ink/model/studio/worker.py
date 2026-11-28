@@ -162,6 +162,10 @@ weight_file.close()
 if device.type == "mps":
     model = folded(model)
 model = model.to(device).eval()
+if device.type == "cuda" and os.environ.get("HERCULEX_STUDIO_CONV") == "inkconv3d":
+    import inkconv3d
+
+    model = inkconv3d.patch(model)
 source = sys.stdin.buffer
 target = sys.stdout.buffer
 target.write(b"HXOK")

@@ -743,6 +743,10 @@ void model_digest(Arena *a, const Model *m, char *out) {
         if (strcmp(precision, "float16") != 0) {
             need(EVP_DigestUpdate(c, precision, strlen(precision)), "cannot hash Studio precision");
         }
+        const char *conv = env("HERCULEX_STUDIO_CONV", "");
+        if (*conv) {
+            need(EVP_DigestUpdate(c, conv, strlen(conv)), "cannot hash Studio convolutions");
+        }
     }
     u8 d[32];
     need(EVP_DigestUpdate(c, SAMPLING, strlen(SAMPLING)) && EVP_DigestFinal_ex(c, d, NULL),
