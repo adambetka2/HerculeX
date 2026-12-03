@@ -14,7 +14,8 @@ const char hx_usage[] = "Prefetch the CT planes of each complete piece unit whil
 enum { LAYERS = 31, POLL_SECONDS = 30 };
 enum { LOW_SPACE = 1, TAKEN_OVER, UNIT_CHANGED };
 
-float *hx_readable_surface(const char *folder, int stride, double voxel, int *height, int *width);
+float *hx_readable_surface(
+    const char *folder, int stride, double voxel, int *height, int *width, float *level);
 
 typedef struct {
     char *pieces, *nodes, *sheet, *bricks;
@@ -370,7 +371,7 @@ static int surface_ranges(Touched *touched, int32_t *geometry, json_object *path
         json_object_put(meta);
         int h, w;
         float *surface = stride > 0 && isfinite(voxel) && voxel > 0
-            ? hx_readable_surface(path, stride, voxel, &h, &w)
+            ? hx_readable_surface(path, stride, voxel, &h, &w, NULL)
             : NULL;
         int ok = surface &&
             !mark_surface(

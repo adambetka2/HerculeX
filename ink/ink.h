@@ -764,11 +764,12 @@ void model_digest(Arena *a, const Model *m, char *out) {
     EVP_MD_CTX *c = EVP_MD_CTX_new();
     need(c && EVP_DigestInit_ex(c, EVP_sha256(), NULL), "cannot start ink model hash");
     ink_hash_file(c, m->weights);
-    const char *reader_sources[] = {"ink/ink.h", "sampling/sampling.h", LANE_READER, lane_kernels};
+    const char *reader_sources[] = {
+        "ink/ink.h", "sampling/sampling.h", LANE_READER, lane_kernels, "sampling/face_side.h"};
     if (!strcmp(m->backend, "studio")) {
-        const char *studio_sources[] = {
-            "ink/ink.h", "sampling/sampling.h", "ink/model/studio/reader.h"};
-        for (int k = 0; k < 3; k++) {
+        const char *studio_sources[] = {"ink/ink.h", "sampling/sampling.h",
+            "ink/model/studio/reader.h", "sampling/face_side.h"};
+        for (int k = 0; k < 4; k++) {
             ink_hash_file(c, fmt(a, "%s/%s", HOME, studio_sources[k]));
         }
 #ifdef __APPLE__
@@ -778,7 +779,7 @@ void model_digest(Arena *a, const Model *m, char *out) {
         ink_hash_file(c, STUDIO_WORKER);
 #endif
     } else {
-        for (int k = 0; k < 4; k++) {
+        for (int k = 0; k < 5; k++) {
             ink_hash_file(c, fmt(a, "%s/%s", HOME, reader_sources[k]));
         }
     }

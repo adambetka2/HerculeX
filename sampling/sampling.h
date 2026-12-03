@@ -2,6 +2,7 @@
 #include <arm_neon.h>
 #endif
 
+#include "face_side.h"
 #include "stack_backend.h"
 
 #define LAYERS 31
@@ -623,7 +624,6 @@ void grid_normals(Surface *e, f64 centre_x, f64 centre_y, f32 *normal, f32 *spar
             }
         }
     }
-    f64 sign = 0;
     for (i64 i = 0; i < n; i++) {
         f32 a0 = du[i], a1 = du[n + i], a2 = du[2 * n + i];
         f32 b0 = dv[i], b1 = dv[n + i], b2 = dv[2 * n + i];
@@ -637,12 +637,8 @@ void grid_normals(Surface *e, f64 centre_x, f64 centre_y, f32 *normal, f32 *spar
         for (int k = 0; k < 3; k++) {
             normal[k * n + i] = c[k] / length;
         }
-        if (good[i]) {
-            f64 ix = centre_x - smooth[i], iy = centre_y - smooth[n + i];
-            sign += normal[i] * ix + normal[n + i] * iy;
-        }
     }
-    if (sign < 0) {
+    if (hx_normals_turn(e->xyz, smooth, normal, n, centre_x, centre_y)) {
         for (i64 i = 0; i < 3 * n; i++) {
             normal[i] = -normal[i];
         }
@@ -676,8 +672,7 @@ Readable readable_cells(Arena *a, Surface s, const f64 *line, int rows, int smoo
             z[count++] = s.xyz[2 * n + i];
         }
     }
-    qsort(z, count, 4, by_float);
-    f32 middle = count % 2 ? z[count / 2] : (z[count / 2 - 1] + z[count / 2]) / 2.0f;
+    f32 middle = hx_face_height(z, (size_t)count);
     Readable r = {.margined = extended(a, s)};
     i64 m = (i64)r.margined.h * r.margined.w;
     r.normal = push(a, 3 * m * 4);

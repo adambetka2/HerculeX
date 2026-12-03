@@ -1,6 +1,34 @@
 #include <stdio.h>
 #include "../unroll/level_layout/packing.c"
 
+static void unit_normals(const double *xyz, size_t rows, size_t cols, float *out) {
+    size_t n = rows * cols;
+    for (size_t i = 0; i < 3 * n; i++) {
+        out[i] = (float)xyz[i];
+        out[6 * n + i] = (float)xyz[i];
+    }
+    for (size_t y = 0; y < rows; y++) {
+        for (size_t x = 0; x < cols; x++) {
+            size_t i = y * cols + x, up = y ? i - cols : i, down = y + 1 < rows ? i + cols : i;
+            size_t left = x ? i - 1 : i, right = x + 1 < cols ? i + 1 : i;
+            double a[3], b[3], m[3], length = 0;
+            for (int k = 0; k < 3; k++) {
+                a[k] = xyz[k * n + down] - xyz[k * n + up];
+                b[k] = xyz[k * n + right] - xyz[k * n + left];
+            }
+            for (int k = 0; k < 3; k++) {
+                int u = (k + 1) % 3, v = (k + 2) % 3;
+                m[k] = a[u] * b[v] - a[v] * b[u];
+                length += m[k] * m[k];
+            }
+            length = sqrt(length) > 1e-9 ? sqrt(length) : 1e-9;
+            for (int k = 0; k < 3; k++) {
+                out[(3 + k) * n + i] = (float)(m[k] / length);
+            }
+        }
+    }
+}
+
 static void require(int ok, const char *message) {
     if (!ok) {
         fprintf(stderr, "layout golden: %s\n", message);
@@ -92,6 +120,51 @@ int main(void) {
             require(col_right > 0 && row_up < 0,
                 "a piece seen from the middle is never mirrored and curl only sets its top");
         }
+        float *read = malloc(9 * cells * sizeof(*read));
+        require(read != NULL, "out of memory");
+        unit_normals(xyz, rows, cols, read);
+        require(hx_layout_facing_away(read, rows, cols, 5000., 5000.) == outward,
+            "on a plain arc the layout and the reader agree on the side");
+        free(read);
     }
+
+    enum { FAR = 56, CORE = 70, FOLD = 178, LONG = FAR + FOLD + CORE, HIGH = 40 };
+    size_t plane = (size_t)HIGH * LONG;
+    double *sheet = malloc(3 * plane * sizeof(*sheet));
+    float *read = malloc(9 * plane * sizeof(*read));
+    require(sheet && read, "out of memory");
+    for (size_t r = 0; r < HIGH; r++) {
+        for (size_t c = 0; c < LONG; c++) {
+            double radius = c < FAR ? 3000. : c < FAR + FOLD ? 3000. - 16. * (c - FAR + 1) : 150.;
+            double theta = c < FAR ? 0.3 * c / (FAR - 1)
+                : c < FAR + FOLD   ? 0.3
+                                   : 0.3 - 2 * M_PI * (c - FAR - FOLD) / (CORE - 1);
+            size_t at = r * LONG + c;
+            sheet[at] = 5000. + radius * cos(theta);
+            sheet[plane + at] = 5000. + radius * sin(theta);
+            sheet[2 * plane + at] = 500. + 16. * r;
+        }
+    }
+    unit_normals(sheet, HIGH, LONG, read);
+    double vote = 0;
+    for (size_t i = 0; i < plane; i++) {
+        vote += (5000. - sheet[i]) * read[3 * plane + i] +
+            (5000. - sheet[plane + i]) * read[4 * plane + i];
+    }
+    size_t far = 20 * LONG + 28;
+    double towards = (5000. - sheet[far]) * read[3 * plane + far] +
+        (5000. - sheet[plane + far]) * read[4 * plane + far];
+    require(vote * towards > 0, "the reader reads the far arc's centre-facing side");
+    require(!hx_layout_outward(sheet, HIGH, LONG, 5000., 5000.),
+        "the equal-weight vote is won by the cells around the axis");
+    int read_away = hx_layout_facing_away(read, HIGH, LONG, 5000., 5000.);
+    require(read_away, "the layout turns a piece to the face its ink is read on");
+    for (size_t i = 3 * plane; i < 6 * plane; i++) {
+        read[i] = -read[i];
+    }
+    require(hx_layout_facing_away(read, HIGH, LONG, 5000., 5000.) == read_away,
+        "the side does not depend on the sign the normals come with");
+    free(sheet);
+    free(read);
     return 0;
 }

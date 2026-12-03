@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <tiffio.h>
 
+#include "face_side.h"
+
 static TIFF *open_axis(const char *folder, int axis) {
     char *file = NULL;
     if (asprintf(&file, "%s/%c.tif", folder, "xyz"[axis]) < 0)
@@ -584,7 +586,15 @@ static int surface_normals(float *surface, int h, int w, double sigma, float *wo
     return ok;
 }
 
-float *hx_readable_surface(const char *folder, int stride, double voxel, int *height, int *width) {
+/* The surface the ink reader reads, with two cells of margin: planes 0-2 hold x, y and z, planes
+ * 3-5 the unit normals before the reader turns them to a side, and planes 6-8 the smoothed
+ * positions those normals were taken from (what hx_normals_turn votes with). When level is not
+ * NULL it receives the height the reader takes its axis centre at (hx_face_height), or NAN. */
+float *hx_readable_surface(
+    const char *folder, int stride, double voxel, int *height, int *width, float *level) {
+    if (level) {
+        *level = NAN;
+    }
     TIFF *first = open_axis(folder, 0);
     if (!first) {
         return NULL;
@@ -600,7 +610,7 @@ float *hx_readable_surface(const char *folder, int stride, double voxel, int *he
     size_t n = (size_t)h * w, expanded = (size_t)(h + 4) * (w + 4);
     double *xyz = malloc(3 * n * sizeof(*xyz));
     uint8_t *good = malloc(2 * n);
-    float *surface = malloc(6 * expanded * sizeof(*surface));
+    float *surface = malloc(9 * expanded * sizeof(*surface));
     float *work = malloc(4 * expanded * sizeof(*work));
     int ok = xyz && good && surface && work;
     MeshType type = {0};
@@ -643,15 +653,31 @@ float *hx_readable_surface(const char *folder, int stride, double voxel, int *he
                     work + (a + 1) * n + (size_t)y * w, w * sizeof(*work));
             }
         }
+        if (level) {
+            size_t kept = 0;
+            for (size_t i = 0; i < expanded; i++) {
+                if (surface[i] > 0) {
+                    work[kept++] = surface[2 * expanded + i];
+                }
+            }
+            *level = hx_face_height(work, kept);
+        }
         extend_surface(surface, work, h + 4, w + 4);
         ok = surface_normals(surface, h + 4, w + 4, 225. / (stride * voxel), work);
+        if (ok) {
+            memcpy(surface + 6 * expanded, work, 3 * expanded * sizeof(*surface));
+        }
     } else if (ok) {
         memset(surface + 3 * expanded, 0, 3 * expanded * sizeof(*surface));
+        memcpy(surface + 6 * expanded, surface, 3 * expanded * sizeof(*surface));
     }
     free(xyz);
     free(good);
     free(work);
     if (!ok) {
+        if (level) {
+            *level = NAN;
+        }
         free(surface);
         return NULL;
     }

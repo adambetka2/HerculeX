@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "packing.h"
+#include "../../sampling/face_side.h"
 
 enum { SHIFT_STEP = 5, MOST_SHIFT = 1500, ALIGNMENT = 64 };
 
@@ -49,6 +50,32 @@ int hx_layout_outward(const double *xyz, size_t rows, size_t columns, double x, 
         }
     }
     return vote < 0;
+}
+
+int hx_layout_facing_away(const float *surface, size_t rows, size_t columns, double x, double y) {
+    if (rows < 3 || columns < 3)
+        return 0;
+    size_t plane = rows * columns;
+    const float *yy = surface + plane, *zz = yy + plane, *normal = zz + plane;
+    int turned = hx_normals_turn(surface, normal + 3 * plane, normal, plane, x, y);
+    double own = 0;
+    for (size_t row = 1; row + 1 < rows; row++) {
+        size_t end = (row + 1) * columns - 1;
+        for (size_t i = row * columns + 1; i < end; i++) {
+            if (!(surface[i] > 0 && surface[i - 1] > 0 && surface[i + 1] > 0 &&
+                    surface[i - columns] > 0 && surface[i + columns] > 0))
+                continue;
+            double cx = (surface[i + 1] - surface[i - 1]) * 0.5;
+            double cy = (yy[i + 1] - yy[i - 1]) * 0.5;
+            double cz = (zz[i + 1] - zz[i - 1]) * 0.5;
+            double rx = (surface[i + columns] - surface[i - columns]) * 0.5;
+            double ry = (yy[i + columns] - yy[i - columns]) * 0.5;
+            double rz = (zz[i + columns] - zz[i - columns]) * 0.5;
+            own += (cy * rz - cz * ry) * normal[i] + (cz * rx - cx * rz) * normal[plane + i] +
+                (cx * ry - cy * rx) * normal[2 * plane + i];
+        }
+    }
+    return turned ? own > 0 : own < 0;
 }
 
 void hx_layout_flips(int rows_up, int outward, int curl, int *flip_rows, int *flip_cols) {

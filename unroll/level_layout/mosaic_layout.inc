@@ -103,7 +103,8 @@ static int summarize_piece(PlacedPiece *p, HxLayoutPiece *place, const Field *ax
     int dtype;
     double *mesh = read_raw_mesh(p->folder, &width, &height, &dtype);
     json_object *meta = read_record(p->folder, "meta.json");
-    p->um = json_object_get_double(json_object_object_get(meta, "voxel_um")) / 1000.;
+    double voxel_um = json_object_get_double(json_object_object_get(meta, "voxel_um"));
+    p->um = voxel_um / 1000.;
     p->stride = json_object_get_int(json_object_object_get(meta, "stride"));
     json_object_put(meta);
     if (!mesh || !isfinite(p->um) || p->um <= 0 || p->stride <= 0 || height > INT_MAX - 4 ||
@@ -170,7 +171,22 @@ static int summarize_piece(PlacedPiece *p, HxLayoutPiece *place, const Field *ax
     free(values);
     double cx = layout_axis_at(axis->axis, axis->axis_count, middle, 0);
     double cy = layout_axis_at(axis->axis, axis->axis_count, middle, 1);
-    p->outward = hx_layout_outward(mesh, height, width, cx, cy);
+    int read_rows = 0, read_columns = 0;
+    float level = NAN;
+    float *read = hx_layout_readable_surface(
+        p->folder, p->stride, voxel_um, &read_rows, &read_columns, &level);
+    if (read) {
+        if (isfinite(level)) {
+            cx = layout_axis_at(axis->axis, axis->axis_count, level, 0);
+            cy = layout_axis_at(axis->axis, axis->axis_count, level, 1);
+        }
+        p->outward = hx_layout_facing_away(read, read_rows, read_columns, cx, cy);
+    } else {
+        fprintf(stderr, "HerculeX: no readable surface for %s; falling back to hx_layout_outward\n",
+            p->folder);
+        p->outward = hx_layout_outward(mesh, height, width, cx, cy);
+    }
+    free(read);
     int rows = (int)(height * p->side) + 1, cols = (int)(width * p->side) + 1;
     p->mask = layout_array((size_t)rows * cols, 1);
     double reciprocal = 1. / p->side;

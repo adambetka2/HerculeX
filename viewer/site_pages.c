@@ -647,15 +647,15 @@ static const char *site_lanes[][2] = {
 };
 
 static void site_lane_digest(Arena *a, const Model *m, int lane, char *out) {
-    const char *sources[] = {
-        "ink/ink.h", "sampling/sampling.h", site_lanes[lane][0], site_lanes[lane][1]};
+    const char *sources[] = {"ink/ink.h", "sampling/sampling.h", site_lanes[lane][0],
+        site_lanes[lane][1], "sampling/face_side.h"};
     size_t mark = a->used;
     *out = 0;
     if (exists(fmt(a, "%s/%s", HOME, sources[2])) && exists(fmt(a, "%s/%s", HOME, sources[3]))) {
         EVP_MD_CTX *c = EVP_MD_CTX_new();
         need(c && EVP_DigestInit_ex(c, EVP_sha256(), NULL), "cannot start ink model hash");
         ink_hash_file(c, m->weights);
-        for (int k = 0; k < 4; k++) {
+        for (int k = 0; k < 5; k++) {
             ink_hash_file(c, fmt(a, "%s/%s", HOME, sources[k]));
         }
         hash_sampling(a, c, lane == 1 && texture_requested());
