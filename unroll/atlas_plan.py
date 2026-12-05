@@ -1,7 +1,7 @@
 import ctypes as ct
 import itertools
 import math
-from collections import Counter
+from collections import Counter, deque
 from pathlib import Path
 
 import numpy as np

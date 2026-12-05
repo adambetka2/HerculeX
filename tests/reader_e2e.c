@@ -9,6 +9,9 @@ int main(void) {
     Arena a = arena(8 * GB);
     const char *weights = fmt(&a, "%s/weights/ink/reader-v3/tile-reader.pth", LIBRARY);
     if (!exists(weights)) {
+        weights = fmt(&a, "%s/weights/ink/reader-v3/reader-v3.pth", LIBRARY);
+    }
+    if (!exists(weights)) {
         puts("The Reader v3 weights are unavailable.");
         return 77;
     }

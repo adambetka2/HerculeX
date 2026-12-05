@@ -130,7 +130,7 @@ studio_build() {
         } | "${checksum[@]}" | cut -c1-16
     )
     studio_native=runtime/bin/studio-cuda-$digest
-    [ ! -x "$studio_native" ] || return
+    [ ! -x "$studio_native" ] || return 0
     mkdir -p runtime/bin
     (
         local work objects=()
