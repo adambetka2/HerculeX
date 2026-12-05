@@ -113,8 +113,8 @@ def main():
             o["flip_cols"] = False
         if o.pop("row_rev", False):
             o["flip_rows"] = not o["flip_rows"]
+        if o.pop("col_rev", False):
             o["flip_cols"] = not o["flip_cols"]
-        o.pop("col_rev", None)
         o["turn"] = 1
         o["moved_from_joint_mm"] = 0
         o["group"] = 1
