@@ -57,7 +57,7 @@ Run a slab stage with `./run.sh unroll --mode m7 SCROLL SCAN STAGE [ARGS]`. The 
 
 | Stage | Action | Main outputs | Typical time (PHerc1545) |
 | --- | --- | --- | --- |
-| `plan [--m7 URL]` | Keep umbilicus, build papyrus mask, write unit plan. | `WORK/{scan,axis,units_plan}.json`, `papyrus_mask_L4.*` | Minutes |
+| `plan [--m7 URL]` | Keep umbilicus, build papyrus mask, write unit plan. The mask drops m7 within `UNROLL_PLAN_DEPTH` level-4 voxels of the papyrus outline. | `WORK/{scan,axis,units_plan}.json`, `papyrus_mask_L4.*` | Minutes |
 | `trace [UNIT...]` | Stream masked probabilities into Trace on CUDA or prefetch slabs for the file reader. Skips completed units. | `WORK[/sets/SET]/graphs/UNIT/surfels.bin`, `units/UNIT/record.json` | Historical m7 file path took ~15 min/unit on M1 Pro |
 | `colab SESSION [UNIT...]` | Pack sources and trace published m7 units on a Colab runtime. | Remote graphs | 15–90 min/unit (Colab CPU High-RAM) |
 | `colab-fetch SESSION` | Pull completed graphs from Colab. | `WORK/graphs/`, `units/`, `logs/` | Minutes |
@@ -89,6 +89,7 @@ Run a slab stage with `./run.sh unroll --mode m7 SCROLL SCAN STAGE [ARGS]`. The 
 | `UNROLL_SET` | unset | Stores unit graphs and logs under `WORK/sets/NAME` to compare trace sets. |
 | `UNROLL_ANCHOR` | `0` | Set to `1` to seed each unit's turns from previously traced neighbors (off by default: increases seam agreement but splits side-by-side pieces). |
 | `UNROLL_TRACE_ARGS` | unset | Extra arguments passed to `unroll-trace` (use `WORK/trace_args.txt` for Colab). |
+| `UNROLL_PLAN_DEPTH` | `5` | Width, in level-4 voxels (16 scan voxels, 0.75 mm at 9.36 µm), of the band that `plan` trims inside the papyrus outline before tracing and stitching. `plan` keeps an existing `WORK/units_plan.json`; delete it to rebuild the mask (every unit is then traced again). |
 | `OMP_WAIT_POLICY` | `PASSIVE` | Prevents OpenMP spin-waiting under shared load on Linux. |
 | `STITCH_GPU` | `1` | Set to `0` for CPU stitching. `STITCH_CUDA` remains an alias. |
 | `STITCH_FLATTEN` | `gpu` on CUDA | Set to `cpu` for reference flattening. |

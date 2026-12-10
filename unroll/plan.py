@@ -32,7 +32,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--m7-url", required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--depth", type=float, default=13.0)
+    ap.add_argument("--depth", type=float, default=5.0)
     ap.add_argument("--z-anchor", type=int, default=0)
     ap.add_argument("--unit-z", type=int, default=768)
     ap.add_argument("--step", type=int, default=576)

@@ -28,7 +28,7 @@ Usage: ./run.sh unroll [--mode level|m7] SCROLL SCAN STAGE [ARGS]
   all [--from STAGE] [--rotate180]  run plan, trace, stitch, layout, root, read and page
   queue [--from STAGE] [--rotate180]  queue those stages on the job board with dependencies
 Settings: UNROLL_MODE (level or m7), UNROLL_WORK, UNROLL_RUNS, UNROLL_INK, UNROLL_PAGE, UNROLL_SURFACE, UNROLL_SET, UNROLL_ANCHOR,
-UNROLL_TRACE_ARGS (README.md).
+UNROLL_TRACE_ARGS, UNROLL_PLAN_DEPTH (README.md).
 EOF
     exit "${1:-2}"
 }
@@ -111,7 +111,7 @@ plan() {
     ./run.sh unroll.winding.run_levels ready "$scroll" "$scan"
     python3 -I "$here/config.py" "$scroll" "$scan" --out "$work" "$@"
     if [ ! -s "$work/units_plan.json" ]; then
-        python3 -I "$here/plan.py" --m7-url "$(setting m7_url)" --out "$work"
+        python3 -I "$here/plan.py" --m7-url "$(setting m7_url)" --out "$work" ${UNROLL_PLAN_DEPTH:+--depth "$UNROLL_PLAN_DEPTH"}
     fi
 }
 
