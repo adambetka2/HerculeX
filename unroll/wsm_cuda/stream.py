@@ -727,7 +727,7 @@ def _pad8(arr):
 def run(args):
     import torch
     from wsm_model import load_wsm
-    from wsm_weights import resolve_weights
+    from wsm_weights import library_root, resolve_weights
 
     if not torch.cuda.is_available():
         raise RuntimeError("WSM mode requires a CUDA GPU")
@@ -746,12 +746,7 @@ def run(args):
     mask_path = args.work / "papyrus_mask_L4.npy"
     if not mask_path.exists():
         mask_path = args.work / "papyrus_mask_L4.npz"
-    ct_src = cfg.get("ct_url") or ct_url(
-        Path(os.getenv("HERCULEX_LIBRARY", HERE.parents[1] / "data" / "library"))
-        / "catalog"
-        / "metadata.json",
-        cfg,
-    )
+    ct_src = cfg.get("ct_url") or ct_url(library_root() / "catalog" / "metadata.json", cfg)
     signature = digest(
         [
             native,

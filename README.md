@@ -2,7 +2,7 @@
   <img src="docs/images/herculex-hero.png" width="100%" alt="HerculeX" />
 </div>
 
-HerculeX is a modular framework for virtually unwrapping carbonized Herculaneum scrolls from X-ray CT and reading their ink. Trace, HerculeX core, selects the surface with `--mode m7|wsm`.
+HerculeX is a modular framework for virtually unwrapping carbonized Herculaneum scrolls from X-ray CT and reading their ink. Trace, HerculeX core, selects the surface with `--mode wsm|m7` (default `wsm`).
 
 - **m7** traces crests in published surface probabilities. Native m7 can also predict the surface from CT.
 - **level** detects sheet nodes directly in CT and fits integer winding levels to their graph.
@@ -128,7 +128,7 @@ development packages through Homebrew on macOS or APT when run as root on Linux.
 On Linux, install the CUDA toolkit and cuDNN before setup. Set `CUDA_HOME` if your
 CUDA toolkit is outside `/usr/local/cuda`.
 
-`./run.sh unwrap --queue SCROLL:SCAN` schedules the default m7 pipeline on the Apple board. Select `--mode wsm` on Linux CUDA for Windings Segmentation Model tracing (`./run.sh weights fetch wsm`). `--from read` resumes at ink inference. `--rotate180` turns a slab-based layout. A whole read can download several hundred gigabytes of CT. Set `HERCULEX_DATA` to place the data on another drive. [Stages and settings](unroll/README.md)
+`./run.sh unwrap SCROLL:SCAN` runs the default WSM pipeline on Linux CUDA (`./run.sh weights fetch wsm`). Select `--mode m7` (or `--mode m7 --queue` on the Apple board) for m7 tracing. `--from read` resumes at ink inference. `--rotate180` turns a slab-based layout. A whole read can download several hundred gigabytes of CT. Set `HERCULEX_DATA` to place the data on another drive. [Stages and settings](unroll/README.md)
 
 Start `./run.sh serve` and open <http://localhost:8765/sheets/index.html>.
 

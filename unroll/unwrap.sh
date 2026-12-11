@@ -3,7 +3,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 hx=$(cd "$here/.." && pwd)
 usage() {
-    printf '%s\n' 'Usage: ./run.sh unwrap [--mode m7|wsm] [--queue] [--curl 1|-1] [--umbilicus SOURCE] [--from STAGE] [--rotate180] SCROLL[:SCAN] ...'
+    printf '%s\n' 'Usage: ./run.sh unwrap [--mode wsm|m7] [--queue] [--curl 1|-1] [--umbilicus SOURCE] [--from STAGE] [--rotate180] SCROLL[:SCAN] ...'
 }
 
 select_scan() {
@@ -20,7 +20,7 @@ select_scan() {
 }
 entry=$1
 shift
-mode=${UNROLL_MODE:-${UNROLL_PREDICTOR:-m7}}
+mode=${UNROLL_MODE:-${UNROLL_PREDICTOR:-wsm}}
 if [ "${1:-}" = --mode ]; then
     [ "$#" -ge 2 ] || {
         usage >&2
@@ -30,9 +30,9 @@ if [ "${1:-}" = --mode ]; then
     shift 2
 fi
 case "$mode" in
-    m7 | wsm) export UNROLL_MODE=$mode ;;
+    wsm | m7) export UNROLL_MODE=$mode ;;
     *)
-        echo "Unknown Trace mode: $mode (m7, wsm)" >&2
+        echo "Unknown Trace mode: $mode (wsm, m7)" >&2
         exit 2
         ;;
 esac

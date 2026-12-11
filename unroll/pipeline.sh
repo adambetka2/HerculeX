@@ -13,7 +13,7 @@ done
 
 usage() {
     cat >&2 <<'EOF'
-Usage: ./run.sh unroll [--mode m7|wsm] SCROLL SCAN STAGE [ARGS]
+Usage: ./run.sh unroll [--mode wsm|m7] SCROLL SCAN STAGE [ARGS]
   plan [--m7 URL] [--ct-url URL]  keep the scan's umbilicus, write its settings, papyrus mask and unit plan
   trace [UNIT...]                 trace each unit on this machine, in z order (every unit by default)
   colab SESSION [UNIT...]         trace the units on a Colab box
@@ -26,7 +26,7 @@ Usage: ./run.sh unroll [--mode m7|wsm] SCROLL SCAN STAGE [ARGS]
   page                            compose the page and add its card to the start page
   all [--from STAGE] [--rotate180]  run plan, trace, stitch, layout, root, read and page
   queue [--from STAGE] [--rotate180]  queue those stages on the job board with dependencies
-Settings: UNROLL_MODE (m7 or wsm), UNROLL_WORK, UNROLL_RUNS, UNROLL_INK, UNROLL_PAGE, UNROLL_SURFACE, UNROLL_SET, UNROLL_ANCHOR,
+Settings: UNROLL_MODE (wsm or m7), UNROLL_WORK, UNROLL_RUNS, UNROLL_INK, UNROLL_PAGE, UNROLL_SURFACE, UNROLL_SET, UNROLL_ANCHOR,
 UNROLL_TRACE_ARGS (README.md).
 EOF
     exit "${1:-2}"
@@ -45,7 +45,8 @@ library=$(./run.sh paths library)
 outputs=$(./run.sh paths outputs)
 export UNROLL_WORK=${UNROLL_WORK:-$library/cache/unroll/$scroll-$scan}
 work=$UNROLL_WORK
-case "${UNROLL_MODE:-m7}" in
+export UNROLL_MODE=${UNROLL_MODE:-wsm}
+case "$UNROLL_MODE" in
     m7)
         case "${UNROLL_M7_SOURCE:-published}" in
             ct)
@@ -114,10 +115,19 @@ plan() {
     ./run.sh unroll.winding.umbilicus ready "$scroll" "$scan"
     python3 -I "$here/config.py" "$scroll" "$scan" --out "$work" "$@"
     if [ ! -s "$work/units_plan.json" ]; then
-        if [ "${UNROLL_MODE:-m7}" = wsm ]; then
+        if [ "$UNROLL_MODE" = wsm ]; then
             python3 -I "$here/plan.py" --ct-url "$(setting ct_url)" --out "$work"
         else
-            python3 -I "$here/plan.py" --m7-url "$(setting m7_url)" --out "$work"
+            local m7_src
+            m7_src=$(setting m7_url)
+            if [ -n "$m7_src" ]; then
+                python3 -I "$here/plan.py" --m7-url "$m7_src" --out "$work"
+            elif [ "${UNROLL_M7_SOURCE:-published}" = ct ]; then
+                python3 -I "$here/plan.py" --ct-url "$(setting ct_url)" --out "$work"
+            else
+                echo "$scroll $scan has no published m7 prediction: pass --m7 URL" >&2
+                return 1
+            fi
         fi
     fi
 }
@@ -128,7 +138,7 @@ trace() {
         read -r -a names <<<"$(unit_names)"
     fi
     build
-    local predictor=${UNROLL_MODE:-m7} io=${UNROLL_TRACE_IO:-auto}
+    local predictor=$UNROLL_MODE io=${UNROLL_TRACE_IO:-auto}
     local lane=cuda
     if [ "$(uname)" = Darwin ]; then
         lane=apple
@@ -345,7 +355,7 @@ all() {
                     memory=6
                     cores=$work_cores
                     resources=(--link --gpu)
-                    if [ "${UNROLL_M7_SOURCE:-}" = ct ] || [ "${UNROLL_MODE:-m7}" = wsm ]; then memory=9; fi
+                    if [ "${UNROLL_M7_SOURCE:-}" = ct ] || [ "$UNROLL_MODE" = wsm ]; then memory=9; fi
                     ;;
                 stitch)
                     memory=10
@@ -395,7 +405,7 @@ all() {
 run_stage() {
     local stage=$1
     shift
-    if [[ "$stage" == colab* ]] && { [ "${UNROLL_MODE:-m7}" != m7 ] || [ "${UNROLL_M7_SOURCE:-published}" != published ]; }; then
+    if [[ "$stage" == colab* ]] && { [ "$UNROLL_MODE" != m7 ] || [ "${UNROLL_M7_SOURCE:-published}" != published ]; }; then
         echo "The Colab worker reads published m7. Run CT predictors on the native lane." >&2
         return 2
     fi

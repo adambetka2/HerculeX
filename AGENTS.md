@@ -1,6 +1,6 @@
 # HerculeX for agents
 
-HerculeX unwraps Herculaneum scrolls from X-ray CT with Trace 1.6 (`--mode m7|wsm`, default `m7`) and reads their ink. Read a module's `README.md` before changing it.
+HerculeX unwraps Herculaneum scrolls from X-ray CT with Trace 1.6 (`--mode wsm|m7`, default `wsm`) and reads their ink. Read a module's `README.md` before changing it.
 
 ## Rules
 
@@ -16,7 +16,7 @@ HerculeX unwraps Herculaneum scrolls from X-ray CT with Trace 1.6 (`--mode m7|ws
 
 ## Modules
 
-Flow: `scans` → `unroll` (`m7`, `wsm`) → `sampling` + `ink` → `viewer` ⇄ `spots`.
+Flow: `scans` → `unroll` (`wsm`, `m7`) → `sampling` + `ink` → `viewer` ⇄ `spots`.
 
 | Module | Role | Guide |
 | --- | --- | --- |

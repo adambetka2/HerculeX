@@ -4,8 +4,8 @@ cd "$(dirname "$0")"
 case "${1:-}" in
     "" | -h | --help)
         printf '%s\n' 'Usage: ./run.sh setup [native|lint|spots]' \
-            '       ./run.sh unwrap [--mode m7|wsm] [--queue] [--from STAGE] [--rotate180] SCROLL[:SCAN] ...' \
-            '       ./run.sh unroll [--mode m7|wsm] SCROLL SCAN STAGE [ARGS]' \
+            '       ./run.sh unwrap [--mode wsm|m7] [--queue] [--from STAGE] [--rotate180] SCROLL[:SCAN] ...' \
+            '       ./run.sh unroll [--mode wsm|m7] SCROLL SCAN STAGE [ARGS]' \
             '       ./run.sh MODULE [ARGS]' \
             '       ./run.sh list' '       ./run.sh board --help' \
             '       ./run.sh check [cpu|all|lint]' '       ./run.sh paths [data|library|outputs]' \

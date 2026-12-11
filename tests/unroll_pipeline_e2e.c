@@ -286,7 +286,7 @@ int main(int argc, char **argv) {
     audit(2, "unwrap", "S:V", "--from", "invalid");
     setenv("HX_AUDIT_FETCH_FAIL", "missing", 1);
     setenv("HX_AUDIT_TRACE_FAIL", "broken", 1);
-    const char *result = audit(1, "unroll", "S", "V", "trace");
+    const char *result = audit(1, "unroll", "--mode", "m7", "S", "V", "trace");
     need(strstr(result, "2 unit(s) failed") && strstr(result, "missing.fetch.log") &&
             strstr(result, "broken.log"),
         "trace failures or their log paths were lost: %s", result);
@@ -294,32 +294,34 @@ int main(int argc, char **argv) {
     i64 stamp = mtime_ns(graph);
     unsetenv("HX_AUDIT_FETCH_FAIL");
     unsetenv("HX_AUDIT_TRACE_FAIL");
-    need(strstr(audit(0, "unroll", "S", "V", "trace"), "SKIP good") && mtime_ns(graph) == stamp,
+    need(strstr(audit(0, "unroll", "--mode", "m7", "S", "V", "trace"), "SKIP good") &&
+            mtime_ns(graph) == stamp,
         "trace retry rewrote a finished graph");
     const char *sentinel = at("runs with spaces/pieces/keep");
     text(sentinel, "existing pieces");
-    audit(9, "unroll", "S", "V", "stitch");
+    audit(9, "unroll", "--mode", "m7", "S", "V", "stitch");
     need(equals(sentinel, "existing pieces"), "a failed stitch removed earlier pieces");
     need(strstr(audit(2, "unroll", "--mode", "unknown", "S", "V", "trace"), "Unknown Trace mode"),
         "invalid surface mode was accepted");
     need(strstr(audit(2, "unroll", "--mode", "level", "S", "V", "plan"), "Unknown Trace mode"),
         "deleted level mode was accepted");
 #ifdef __APPLE__
-    need(strstr(audit(2, "unroll", "--mode", "wsm", "S", "V", "trace"), "Linux CUDA"),
-        "wsm mode did not report CUDA-only requirement on macOS");
+    need(strstr(audit(2, "unroll", "S", "V", "trace"), "Linux CUDA"),
+        "default wsm mode did not report CUDA-only requirement on macOS");
 #endif
     need(!unlink(at("work with spaces/units/missing/record.json")), "cannot remove fixture record");
-    need(strstr(audit(1, "unroll", "S", "V", "stitch"), "unfinished") &&
+    need(strstr(audit(1, "unroll", "--mode", "m7", "S", "V", "stitch"), "unfinished") &&
             equals(sentinel, "existing pieces"),
         "incomplete stitching removed earlier pieces");
     setenv("HX_AUDIT_FETCH_FAIL", "missing", 1);
-    audit(1, "unroll", "S", "V", "all", "--from", "trace");
+    audit(1, "unroll", "--mode", "m7", "S", "V", "all", "--from", "trace");
     unsetenv("HX_AUDIT_FETCH_FAIL");
     need(equals(sentinel, "existing pieces"), "a failed trace entered stitching");
     text(at("commands.jsonl"), "");
     setenv("UNROLL_PAGE", "a-page", 1);
     setenv("UNROLL_TRACE_ARGS", "--a 1 --b 2", 1);
-    audit(0, "unwrap", "--queue", "--rotate180", "--curl", "-1", "--umbilicus", "drobkov", "S");
+    audit(0, "unwrap", "--mode", "m7", "--queue", "--rotate180", "--curl", "-1", "--umbilicus",
+        "drobkov", "S");
     const char *configured = (char *)read_file(&memory, at("commands.jsonl")).data;
     const char *axis = strstr(configured, "[\"unroll.winding.umbilicus\",\"S\",\"V\",\"drobkov\"]");
     const char *curl = strstr(configured, "[\"curl\",\"S\",\"V\",\"-1\"]");
@@ -362,7 +364,7 @@ int main(int argc, char **argv) {
     }
     json_object_put(queued);
     text(at("commands.jsonl"), "");
-    audit(0, "unwrap", "--queue", "--from", "read", "S");
+    audit(0, "unwrap", "--mode", "m7", "--queue", "--from", "read", "S");
     queued = jobs();
     need(json_object_array_length(queued) == 2 &&
             !strcmp(argument(json_object_array_get_idx(queued, 0),
@@ -374,7 +376,7 @@ int main(int argc, char **argv) {
     text(keep, "existing read");
     setenv("HERCULEX_BRICKS", at("external bricks"), 1);
     setenv("HX_AUDIT_BRICKS", at("external bricks"), 1);
-    audit(0, "unwrap", "--from", "read", "S:V");
+    audit(0, "unwrap", "--mode", "m7", "--from", "read", "S:V");
     unsetenv("HERCULEX_BRICKS");
     unsetenv("HX_AUDIT_BRICKS");
     need(equals(keep, "existing read") &&
@@ -392,16 +394,16 @@ int main(int argc, char **argv) {
             position(review, "http://127.0.0.1:8765") == 4,
         "publication did not verify the linked viewer");
     json_object_put(review);
-    audit(0, "unwrap", "--from", "page", "S:V");
+    audit(0, "unwrap", "--mode", "m7", "--from", "page", "S:V");
     setenv("UNROLL_INK", "other", 1);
-    audit(0, "unwrap", "--from", "read", "S:V");
+    audit(0, "unwrap", "--mode", "m7", "--from", "read", "S:V");
     unsetenv("UNROLL_INK");
     need(equals(at("runs with spaces/faces/level-0-other/ink.png"), "other") &&
             equals(at("runs with spaces/faces/level-0/ink.png"), "reader-v3"),
         "model backups collided");
     text(at("commands.jsonl"), "");
     setenv("HX_AUDIT_READ_FAIL", "1", 1);
-    audit(4, "unwrap", "--from", "read", "S:V");
+    audit(4, "unwrap", "--mode", "m7", "--from", "read", "S:V");
     unsetenv("HX_AUDIT_READ_FAIL");
     need(!strstr((char *)read_file(&memory, at("commands.jsonl")).data, "runner.review_page") &&
             equals(keep, "existing read"),
