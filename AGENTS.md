@@ -1,6 +1,6 @@
 # HerculeX for agents
 
-HerculeX unwraps Herculaneum scrolls from X-ray CT with Trace 1.6 (`--mode level|m7`, default `m7`) and reads their ink. Read a module's `README.md` before changing it.
+HerculeX unwraps Herculaneum scrolls from X-ray CT with Trace 1.6 (`--mode m7|wsm`, default `m7`) and reads their ink. Read a module's `README.md` before changing it.
 
 ## Rules
 
@@ -16,7 +16,7 @@ HerculeX unwraps Herculaneum scrolls from X-ray CT with Trace 1.6 (`--mode level
 
 ## Modules
 
-Flow: `scans` → `unroll` (`level`, `m7`) → `sampling` + `ink` → `viewer` ⇄ `spots`.
+Flow: `scans` → `unroll` (`m7`, `wsm`) → `sampling` + `ink` → `viewer` ⇄ `spots`.
 
 | Module | Role | Guide |
 | --- | --- | --- |
@@ -46,7 +46,7 @@ Flow: `scans` → `unroll` (`level`, `m7`) → `sampling` + `ink` → `viewer` �
 ```
 
 - One stage runs with `./run.sh unroll --mode MODE SCROLL SCAN STAGE`. Slab stages are `plan|trace|stitch|layout|root|read|page`.
-- `./run.sh unwrap --mode level --queue SCROLL:SCAN` schedules Trace's direct CT segmentation mode. Inspect it with `./run.sh status SCROLL`.
+- `./run.sh unwrap --mode wsm SCROLL:SCAN` runs Trace's CUDA-only Windings Segmentation Model mode (`./run.sh weights fetch wsm`).
 - Umbilicus override: `./run.sh unroll.winding.umbilicus SCROLL SCAN [SOURCE]` (stored in `sheet/axis.json`).
 - Ink models: `./run.sh models`, `./run.sh models add NAME "TITLE" FILE [reader|studio]`; select via `UNROLL_INK=NAME` in Trace or `HERCULEX_INK_MODEL=NAME` for direct reader calls. Non-default reads write `faces/level-0-MODEL`.
 - Operations: `./run.sh publish SCROLL SCAN`, `./run.sh viewer.overview PAGE OUT.jpg`, `./run.sh board status|log|retry`, `./run.sh runner.disk`, `./run.sh calibrate.bench.score CONTROL PATH`.

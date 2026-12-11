@@ -113,11 +113,9 @@ static int lint_tidy(Arena *a) {
 #endif
     args[end] = NULL;
     int failed = lint_exec(args);
-    char *files[] = {"unroll/level_pipeline.c", "runner/check.c", "storage/route_database.c",
-        "unroll/detection/detect_nodes.c", "unroll/winding/umbilicus.c",
-        "unroll/level_layout/seams.c", "unroll/level_layout/packing.c",
-        "unroll/level_layout/axis_fit.c", "viewer/sheet_tiles.c", "viewer/sheet_page.c",
-        "viewer/refresh_viewers.c", "runner/review_check.c"};
+    char *files[] = {"runner/check.c", "storage/route_database.c", "unroll/winding/umbilicus.c",
+        "viewer/sheet_tiles.c", "viewer/sheet_page.c", "viewer/refresh_viewers.c",
+        "runner/review_check.c"};
     args[5 + n] = NULL;
     for (size_t i = 0; i < sizeof(files) / sizeof(*files); i++) {
         args[3] = files[i];

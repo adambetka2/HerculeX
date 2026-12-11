@@ -1,7 +1,9 @@
 #include <fnmatch.h>
 
-int hx_synthetic_bench_geometry(
-    const char *unit, const char *out, const double *line, size_t knots, float *xyz, size_t count);
+static int hx_synthetic_bench_geometry(
+    const char *unit, const char *out, const double *line, size_t knots, float *xyz, size_t count) {
+    return 1;
+}
 
 static const char *syn_bench_keys[] = {"correct", "wrong", "loose", "purity", "terms",
     "pressed_wrong", "modal_1cm2", "modal_4cm2", "bridges", "edge_depth", "bridge_depth"};

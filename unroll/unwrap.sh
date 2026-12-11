@@ -3,7 +3,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 hx=$(cd "$here/.." && pwd)
 usage() {
-    printf '%s\n' 'Usage: ./run.sh unwrap [--mode level|m7] [--queue] [--curl 1|-1] [--umbilicus SOURCE] [--from STAGE] [--rotate180] SCROLL[:SCAN] ...'
+    printf '%s\n' 'Usage: ./run.sh unwrap [--mode m7|wsm] [--queue] [--curl 1|-1] [--umbilicus SOURCE] [--from STAGE] [--rotate180] SCROLL[:SCAN] ...'
 }
 
 select_scan() {
@@ -30,9 +30,9 @@ if [ "${1:-}" = --mode ]; then
     shift 2
 fi
 case "$mode" in
-    level | m7) export UNROLL_MODE=$mode ;;
+    m7 | wsm) export UNROLL_MODE=$mode ;;
     *)
-        echo "Unknown Trace mode: $mode (level, m7)" >&2
+        echo "Unknown Trace mode: $mode (m7, wsm)" >&2
         exit 2
         ;;
 esac
@@ -44,7 +44,6 @@ curl=
 umbilicus=
 options=()
 specs=()
-scheduler=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
         -h | --help)
@@ -68,14 +67,6 @@ while [ "$#" -gt 0 ]; do
                 exit 2
             fi
             umbilicus=$2
-            shift
-            ;;
-        --reads-per-gpu)
-            [ "$UNROLL_MODE" = level ] && [ "$#" -ge 2 ] || {
-                usage >&2
-                exit 2
-            }
-            scheduler=("$1" "$2")
             shift
             ;;
         --rotate180) options+=("$1") ;;
@@ -123,14 +114,6 @@ if [ -n "$curl" ] || [ -n "$umbilicus" ]; then
     done
     specs=("${selected[@]}")
 fi
-if [ "$UNROLL_MODE" = level ] && { [ "$stage" = queue ] || [ "$(uname)" != Darwin ]; } && [ "${#options[@]}" -eq 0 ]; then
-    export HERCULEX_INK_MODEL=${UNROLL_INK:-${HERCULEX_INK_MODEL:-reader-v3}}
-    exec ./run.sh unroll.level_schedule "${specs[@]}" ${scheduler[@]+"${scheduler[@]}"}
-fi
-[ "${#scheduler[@]}" -eq 0 ] || {
-    usage >&2
-    exit 2
-}
 for spec in "${specs[@]}"; do
     scroll=${spec%%:*}
     scan=$(select_scan "$spec")

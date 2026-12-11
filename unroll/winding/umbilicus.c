@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../../storage/data_roots.c"
@@ -483,9 +484,77 @@ static int show(Roots *roots, const char *sample, const char *scan) {
     return 0;
 }
 
+static char *curl_path(Roots *roots, const char *sample, const char *scan) {
+    char *path = NULL;
+    if (asprintf(&path, "%s/%s/%s/curl.json", roots->route, sample, scan) < 0)
+        return NULL;
+    return path;
+}
+
+static int read_curl_value(Roots *roots, const char *sample, const char *scan, int *curl) {
+    char *path = curl_path(roots, sample, scan);
+    json_object *document = path ? json_object_from_file(path) : NULL, *value, *rule;
+    free(path);
+    int valid = document && json_object_object_get_ex(document, "curl", &value) &&
+        json_object_object_get_ex(document, "rule", &rule) &&
+        json_object_is_type(rule, json_type_string) &&
+        !strcmp(json_object_get_string(rule), "set by hand");
+    int found = valid ? json_object_get_int(value) : 0;
+    if (document)
+        json_object_put(document);
+    if (abs(found) != 1)
+        return -1;
+    *curl = found;
+    return 0;
+}
+
+static int curl_action(Roots *roots, int argc, char **argv) {
+    if (argc < 4 || argc > 5 ||
+        (argc == 5 && strcmp(argv[4], "1") != 0 && strcmp(argv[4], "+1") != 0 &&
+            strcmp(argv[4], "-1") != 0)) {
+        fputs("Usage: ./run.sh curl SCROLL SCAN [1|-1]\n", stderr);
+        return 2;
+    }
+    if (argc == 5) {
+        char *path = curl_path(roots, argv[2], argv[3]);
+        json_object *document = json_object_new_object();
+        json_object_object_add(document, "curl", json_object_new_int(argv[4][0] == '-' ? -1 : 1));
+        json_object_object_add(document, "rule", json_object_new_string("set by hand"));
+        char stamp[32];
+        time_t now = time(NULL);
+        struct tm local;
+        localtime_r(&now, &local);
+        strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M", &local);
+        json_object_object_add(document, "set", json_object_new_string(stamp));
+        int ok = path && atomic_json(path, document, 0);
+        json_object_put(document);
+        free(path);
+        if (!ok)
+            return 1;
+    }
+    int curl;
+    if (read_curl_value(roots, argv[2], argv[3], &curl)) {
+        fprintf(stderr, "%s %s: no curl set by hand\n", argv[2], argv[3]);
+        return 1;
+    }
+    printf("%s %s curl %d\n", argv[2], argv[3], curl);
+    return 0;
+}
+
+int hx_curl_main(int argc, char **argv) {
+    Roots roots;
+    if (!roots_open(&roots))
+        return 1;
+    int code = curl_action(&roots, argc, argv);
+    roots_close(&roots);
+    return code;
+}
+
 static void usage(FILE *out) {
     fputs("Usage: ./run.sh unroll.winding.umbilicus SCROLL SCAN [SOURCE]\n"
-          "       ./run.sh unroll.winding.umbilicus check SCROLL SCAN\n",
+          "       ./run.sh unroll.winding.umbilicus check SCROLL SCAN\n"
+          "       ./run.sh unroll.winding.umbilicus ready SCROLL SCAN\n"
+          "       ./run.sh unroll.winding.umbilicus curl SCROLL SCAN [1|-1]\n",
         out);
 }
 
@@ -512,6 +581,25 @@ int hx_umbilicus_main(int argc, char **argv) {
                 entry_free(&entries[i]);
             free(entries);
             free(axis);
+        }
+    } else if (!strcmp(argv[1], "curl")) {
+        code = curl_action(&roots, argc, argv);
+    } else if (!strcmp(argv[1], "ready")) {
+        if (argc != 4) {
+            usage(stderr);
+            code = 2;
+        } else {
+            int curl;
+            char *axis = axis_path(&roots, argv[2], argv[3], "axis.json");
+            int valid = axis && !read_curl_value(&roots, argv[2], argv[3], &curl) &&
+                keep(&roots, argv[2], argv[3], NULL);
+            if (valid)
+                printf("%s %s curl %d umbilicus %s\n", argv[2], argv[3], curl, axis);
+            else
+                fprintf(stderr, "%s %s is missing its hand-set curl or kept umbilicus\n", argv[2],
+                    argv[3]);
+            free(axis);
+            code = valid ? 0 : 1;
         }
     } else if (argc > 4) {
         usage(stderr);

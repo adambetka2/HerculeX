@@ -4,8 +4,8 @@ cd "$(dirname "$0")"
 case "${1:-}" in
     "" | -h | --help)
         printf '%s\n' 'Usage: ./run.sh setup [native|lint|spots]' \
-            '       ./run.sh unwrap [--mode level|m7] [--queue] [--from STAGE] [--rotate180] SCROLL[:SCAN] ...' \
-            '       ./run.sh unroll [--mode level|m7] SCROLL SCAN STAGE [ARGS]' \
+            '       ./run.sh unwrap [--mode m7|wsm] [--queue] [--from STAGE] [--rotate180] SCROLL[:SCAN] ...' \
+            '       ./run.sh unroll [--mode m7|wsm] SCROLL SCAN STAGE [ARGS]' \
             '       ./run.sh MODULE [ARGS]' \
             '       ./run.sh list' '       ./run.sh board --help' \
             '       ./run.sh check [cpu|all|lint]' '       ./run.sh paths [data|library|outputs]' \
@@ -153,16 +153,10 @@ native_build() {
     local entry=${1:-herculex.c} name
     name=$(basename "$entry" .c)
     local libs=(json-c libcurl libzstd libpng libjpeg libtiff-4 libzip libcrypto sqlite3 zlib libdeflate blosc freetype2)
-    local sources=(unroll/level_pipeline.c runner/check.c storage/route_database.c scans/catalog/scan_choice.c
-        scans/chunks/cached_ct.c
-        unroll/detection/detect_nodes.c unroll/detection/node_kernels.c
-        unroll/winding/umbilicus.c
-        unroll/winding/piece_kernels.c unroll/winding/network_simplex.c
-        unroll/winding/patch_agglomeration.c unroll/winding/level_solver.c
-        unroll/winding/sheet_flattening.c unroll/winding/piece_joiner.c
-        unroll/winding/scroll_axis.c unroll/winding/orientation.c
+    local sources=(runner/check.c storage/route_database.c scans/catalog/scan_choice.c
+        scans/chunks/cached_ct.c unroll/winding/umbilicus.c
+        unroll/winding/level_solver.c unroll/winding/sheet_flattening.c unroll/winding/scroll_axis.c
         viewer/sheet_tiles.c viewer/sheet_page.c viewer/refresh_viewers.c runner/review_check.c)
-    local layout_sources=(unroll/level_layout/seams.c unroll/level_layout/packing.c unroll/level_layout/axis_fit.c)
     local cuda=() flags=() link=() includes=() package_args=() checksum=(sha256sum) digest pkg extra=()
     local studio_native=""
     local cc=${CC:-cc} nvcc=${CUDA_HOME:+$CUDA_HOME/bin/nvcc}
@@ -170,7 +164,6 @@ native_build() {
     local common=(-std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-unused-function
         -I. -DHX_UNITY)
     if [ "$(uname)" = Darwin ]; then
-        sources+=(unroll/detection/nodes_apple/host.m)
         if [ -f synthetic/three_d/render_apple/kernel_gpu.m ]; then
             sources+=(synthetic/three_d/render_apple/kernel_gpu.m)
             sources+=(synthetic/injection/render_apple/inject_gpu.m)
@@ -184,7 +177,6 @@ native_build() {
             -framework MetalPerformanceShaders -framework MetalPerformanceShadersGraph
             '-Wl,-dead_strip,-x')
     else
-        sources+=(unroll/detection/nodes_cuda/host.c)
         cuda+=(ink/model/reader_cuda/reader.cu)
         if [ "$entry" = herculex.c ]; then
             cuda+=(sampling/sample_cuda/stack.cu)
@@ -205,14 +197,13 @@ native_build() {
     fi
     if [ "$entry" != herculex.c ]; then
         sources=()
-        layout_sources=()
         if [ "$entry" != tests/reader_e2e.c ]; then
             cuda=()
             flags=()
             link=(-pthread -lm)
         fi
     else
-        extra=(-x none "${sources[@]}" "${layout_sources[@]}")
+        extra=(-x none "${sources[@]}")
     fi
     if [ "$(pkg-config --modversion json-c)" = 0.19 ]; then
         printf '%s\n' 'json-c 0.19 never frees an object that holds others; ./run.sh setup installs a fixed one.' >&2
@@ -241,7 +232,7 @@ native_build() {
     fi
     mkdir -p runtime/bin
     (
-        local work objects=() cu layout object
+        local work objects=() cu object
         work=$(mktemp -d "$native.XXXXXXXX")
         trap 'rm -rf "$work"' EXIT
         local arch=() target
@@ -255,11 +246,6 @@ native_build() {
                 cu_flags+=(--fmad=false)
             fi
             "$nvcc" ${arch[@]+"${arch[@]}"} ${cu_flags[@]+"${cu_flags[@]}"} -O3 -std=c++17 -Xcompiler -fPIC -c "$cu" -o "$object"
-            objects+=("$object")
-        done
-        for layout in "${layout_sources[@]}"; do
-            object="$work/$(basename "$layout").o"
-            "$cc" "${common[@]}" "${includes[@]}" -ffp-contract=off -c "$layout" -o "$object"
             objects+=("$object")
         done
         "$cc" "${common[@]}" "${includes[@]}" -ffp-contract=off "${flags[@]}" \
@@ -321,20 +307,19 @@ case "$1" in
         fi
         ;;
 esac
-if [ "$1" = unroll.winding.run_levels ] && [ -n "${HERCULEX_LEVEL_PROGRAM:-}" ]; then
-    shift
-    exec "$HERCULEX_LEVEL_PROGRAM" "$@"
+if [ "$1" = weights ] && { [ "${2:-}" = fetch ] || [ "${2:-}" = import ]; } && [ "${3:-}" = wsm ]; then
+    action=$2
+    shift 3
+    exec python3 -I unroll/wsm_weights.py "$action" "$@"
 fi
 if [ "$1" = unwrap ] || [ "$1" = unroll ]; then
     exec unroll/unwrap.sh "$@"
 fi
 case "$1" in
-    status | catalog | paths | sheets | pieces | fit | curl | umbilicus | board | check | layout | sample | fetch | ink | \
+    catalog | paths | curl | umbilicus | board | check | sample | fetch | ink | \
         models | weights | ink.model.models | ink.model.weights | publish | serve | card | \
         runner.check | runner.lint | runner.build_stage | runner.keep_faces | \
-        unroll.level_pipeline | unroll.level_schedule | unroll.detection.detect_nodes | unroll.winding.run_levels | unroll.winding.umbilicus | \
-        unroll.level_layout.seams | unroll.level_layout.mosaic_layout | unroll.winding.scroll_layout | \
-        runner.sheet_stage | runner.pipeline | runner.unwrap | runner.job_board | runner.review_page | \
+        unroll.winding.umbilicus | runner.job_board | runner.review_page | \
         storage.route_database | runner.timeline | timeline | runner.disk | disk | port | \
         scans.catalog.scan_choice | scans.catalog.scan_catalog | scans.catalog.product_inventory | \
         scans.catalog.server_inventory | \
@@ -345,14 +330,7 @@ case "$1" in
         calibrate.survey.scroll_survey | calibrate.survey.survey_fetch | \
         calibration.survey.survey_rim_excess | calibration.survey.survey_row_power | \
         calibration.survey.scroll_survey | calibration.survey.survey_fetch | \
-        calibrate.unwrap.sheet_wrap_study | calibrate.unwrap.sheet_wrap_survey | \
-        calibrate.unwrap.sheet_wrap_truth | calibrate.unwrap.sheet_scoring | \
-        calibrate.unwrap.mesh_reference | \
-        calibrate.unwrap.raw_sheet_ruler | calibrate.unwrap.sheet_controls | \
-        calibration.unwrap.sheet_wrap_study | calibration.unwrap.sheet_wrap_survey | \
-        calibration.unwrap.sheet_wrap_truth | calibration.unwrap.sheet_scoring | \
-        calibration.unwrap.mesh_reference | \
-        calibration.unwrap.raw_sheet_ruler | calibration.unwrap.sheet_controls | \
+        calibrate.unwrap.mesh_reference | calibration.unwrap.mesh_reference | \
         calibrate.bench.score | calibrate.bench.score_check | calibrate.bench.results | calibrate.bench.package | \
         calibrate.bench.truth | calibrate.bench.surface_score | calibrate.bench.winding_score | \
         calibrate.bench.ridge | calibrate.bench.qa | calibrate.bench.v1_sources | \
@@ -470,12 +448,6 @@ case "$module" in
         packages=(libtiff-4 json-c)
         dependencies=(storage/data_roots.c sampling/column_sampling.c sampling/fibre_kernels.c
             unroll/winding/sheet_flattening.c)
-        ;;
-    level.layout.tifxyz_export | unroll.level_layout.tifxyz_export)
-        implementation=unroll.level_layout.tifxyz_export
-        native_command=tifxyz
-        packages=(libtiff-4 json-c libcrypto)
-        dependencies=(storage/data_roots.c sampling/column_sampling.c)
         ;;
     *) native_command= ;;
 esac

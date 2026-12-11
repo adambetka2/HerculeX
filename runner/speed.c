@@ -118,60 +118,6 @@ static json_object *speed_bricks(Arena *a) {
     return row;
 }
 
-static json_object *speed_level(Arena *a) {
-    const char *folder =
-        fmt(a, "%s/controls/sheets/PHerc1667-20231117161658-rows-0008-0020", LIBRARY);
-    json_object *record = runner_record(folder);
-    need(record != NULL, "no frozen benchmark control at %s", folder);
-    const char *sample = jstr(record, "sample"), *scan = jstr(record, "volume");
-    const char *path = fmt(a, "%s/unwrapping/level/%s/%s/sheet/curl.json", OUTPUTS, sample, scan);
-    json_object *curl = json_read(path);
-    need(curl != NULL, "no curl for benchmark control %s %s", sample, scan);
-    int direction = ji64(curl, "curl");
-    need(direction == 1 || direction == -1, "invalid curl for benchmark control %s %s", sample,
-        scan);
-    json_object_put(curl);
-    int pipefd[2];
-    need(pipe(pipefd) == 0, "cannot inspect the native level output");
-    fflush(NULL);
-    double started = now();
-    pid_t pid = fork();
-    need(pid >= 0, "cannot start native level benchmark");
-    if (!pid) {
-        close(pipefd[0]);
-        dup2(pipefd[1], STDOUT_FILENO);
-        close(pipefd[1]);
-        char *args[] = {"run_levels", "solve", (char *)folder, direction > 0 ? "1" : "-1"};
-        exit(hx_levels_main(4, args));
-    }
-    close(pipefd[1]);
-    FILE *out = fdopen(pipefd[0], "r");
-    need(out != NULL, "cannot read native level stats");
-    size_t cap = 0;
-    char *line = NULL;
-    json_object *stats = NULL;
-    while (getline(&line, &cap, out) >= 0) {
-        if (*line == '{') {
-            json_object_put(stats);
-            stats = json_tokener_parse(line);
-        }
-    }
-    fclose(out);
-    free(line);
-    int status;
-    while (waitpid(pid, &status, 0) < 0) {
-        need(errno == EINTR, "cannot wait for level benchmark");
-    }
-    need(WIFEXITED(status) && WEXITSTATUS(status) == 0 && stats != NULL,
-        "native level benchmark failed");
-    json_object *result = json_object_new_object();
-    speed_elapsed(result, started);
-    json_object_object_add(result, "nodes", json_object_new_int64(ji64(stats, "nodes")));
-    json_object_put(stats);
-    json_object_put(record);
-    return result;
-}
-
 enum { SPEED_CONNECTIONS = 32, SPEED_BODY = 2 << 20, SPEED_REQUESTS = 400 };
 
 static int speed_send(int fd, const void *body, size_t size) {
@@ -484,16 +430,16 @@ typedef struct {
     int repeats;
 } SpeedBench;
 
-static const SpeedBench speed_benches[] = {{"solver", "", 3}, {"level", "native-level-solve", 1},
-    {"bricks", "", 3}, {"page", "native-page-synthetic", 1}, {"fetch-curl", "native-loopback", 3},
+static const SpeedBench speed_benches[] = {{"solver", "", 3}, {"bricks", "", 3},
+    {"page", "native-page-synthetic", 1}, {"fetch-curl", "native-loopback", 3},
     {"fetch-threaded", "native-loopback", 3}};
 
 int speed_command(int argc, char **argv) {
     int record = 0, compare = 0, count = 0;
-    int runs[argc > 6 ? argc : 6];
+    int runs[argc > 5 ? argc : 5];
     for (int i = 0; i < argc; i++) {
         if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
-            puts("runner.speed [solver|level|bricks|page|fetch-curl|fetch-threaded ...] "
+            puts("runner.speed [solver|bricks|page|fetch-curl|fetch-threaded ...] "
                  "[--record] [--compare]");
             return 0;
         }
@@ -507,14 +453,14 @@ int speed_command(int argc, char **argv) {
         }
         const char *name = argv[i];
         int index = 0;
-        while (index < 6 && strcmp(name, speed_benches[index].name) != 0) {
+        while (index < 5 && strcmp(name, speed_benches[index].name) != 0) {
             index++;
         }
-        need(index < 6, "unknown benchmark %s", argv[i]);
+        need(index < 5, "unknown benchmark %s", argv[i]);
         runs[count++] = index;
     }
     if (!count) {
-        for (; count < 6; count++) {
+        for (; count < 5; count++) {
             runs[count] = count;
         }
     }
@@ -529,10 +475,9 @@ int speed_command(int argc, char **argv) {
         for (int k = 0; k < bench.repeats; k++) {
             size_t saved = a.used;
             json_object *row = index == 0 ? speed_solver(&a)
-                : index == 1              ? speed_level(&a)
-                : index == 2              ? speed_bricks(&a)
-                : index == 3              ? speed_page(&a)
-                                          : speed_fetch(&a, index == 5);
+                : index == 1              ? speed_bricks(&a)
+                : index == 2              ? speed_page(&a)
+                                          : speed_fetch(&a, index == 4);
             times[k] = jf64(row, "seconds");
             if (k == bench.repeats / 2) {
                 details = row;

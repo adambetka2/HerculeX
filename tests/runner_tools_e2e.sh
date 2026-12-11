@@ -78,26 +78,6 @@ grep -Fq '"complete"' "$incomplete/sheet/layout.json"
 set -- "$HERCULEX_OUTPUTS"/archive/*-build/unwrapping/level/S/NO-PAGE/pieces
 test -d "$1"
 
-for scroll in PHercA PHercC; do
-    root="$HERCULEX_OUTPUTS/unwrapping/level/$scroll/1"
-    mkdir -p "$root"
-    printf '{"curl":1,"rule":"set by hand"}\n' >"$root/curl.json"
-done
-cat >"$fixture/run.sh" <<'EOF2'
-#!/bin/sh
-test "$1" = unroll.winding.umbilicus && test "$2" = check && test "$3" != PHercC
-EOF2
-chmod +x "$fixture/run.sh"
-cd "$fixture"
-result=0
-"$binary" unroll.level_schedule PHercA:1 PHercB:1 PHercC:1 >unwrap.log 2>&1 || result=$?
-test "$result" -eq 2
-grep -Fq 'run_levels curl PHercB 1' unwrap.log
-grep -Fq 'umbilicus PHercC 1' unwrap.log
-if grep -q 'PHercA' unwrap.log; then
-    exit 1
-fi
-
 virtual="$HERCULEX_OUTPUTS/unwrapping/level/PHercV/virtual-L2/sheet"
 mkdir -p "$virtual"
 printf '[[0,7,8],[50,7,8]]\n' >"$virtual/axis.json"

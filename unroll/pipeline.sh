@@ -13,21 +13,20 @@ done
 
 usage() {
     cat >&2 <<'EOF'
-Usage: ./run.sh unroll [--mode level|m7] SCROLL SCAN STAGE [ARGS]
-  plan [--m7 URL]            keep the scan's umbilicus, write its settings, papyrus mask and unit plan
-  trace [UNIT...]            trace each unit on this machine, in z order (every unit by default)
-  colab SESSION [UNIT...]    trace the units on a Colab box
-  colab-fetch SESSION        pull the box's finished unit graphs
+Usage: ./run.sh unroll [--mode m7|wsm] SCROLL SCAN STAGE [ARGS]
+  plan [--m7 URL] [--ct-url URL]  keep the scan's umbilicus, write its settings, papyrus mask and unit plan
+  trace [UNIT...]                 trace each unit on this machine, in z order (every unit by default)
+  colab SESSION [UNIT...]         trace the units on a Colab box
+  colab-fetch SESSION             pull the box's finished unit graphs
   stitch [--partial] [OPTION...]  stitch planned units; --partial permits missing unit graphs
-  layout [OPTION...]         lay the pieces out as one strip; native layout by default
-  preview [--rotate180]      draw the strip from the CT atlas, without an ink read
-  root [--rotate180]         write a HerculeX outputs root with band units and the layout
-  read [UNITS]               read the ink on this machine, every band or the named ones
-  page                       compose the page and add its card to the start page
-  fit UNIT                   fit one detected row unit in level mode
+  layout [OPTION...]              lay the pieces out as one strip; native layout by default
+  preview [--rotate180]           draw the strip from the CT atlas, without an ink read
+  root [--rotate180]              write a HerculeX outputs root with band units and the layout
+  read [UNITS]                    read the ink on this machine, every band or the named ones
+  page                            compose the page and add its card to the start page
   all [--from STAGE] [--rotate180]  run plan, trace, stitch, layout, root, read and page
   queue [--from STAGE] [--rotate180]  queue those stages on the job board with dependencies
-Settings: UNROLL_MODE (level or m7), UNROLL_WORK, UNROLL_RUNS, UNROLL_INK, UNROLL_PAGE, UNROLL_SURFACE, UNROLL_SET, UNROLL_ANCHOR,
+Settings: UNROLL_MODE (m7 or wsm), UNROLL_WORK, UNROLL_RUNS, UNROLL_INK, UNROLL_PAGE, UNROLL_SURFACE, UNROLL_SET, UNROLL_ANCHOR,
 UNROLL_TRACE_ARGS (README.md).
 EOF
     exit "${1:-2}"
@@ -47,7 +46,6 @@ outputs=$(./run.sh paths outputs)
 export UNROLL_WORK=${UNROLL_WORK:-$library/cache/unroll/$scroll-$scan}
 work=$UNROLL_WORK
 case "${UNROLL_MODE:-m7}" in
-    level) export HERCULEX_INK_MODEL=${UNROLL_INK:-${HERCULEX_INK_MODEL:-reader-v3}} ;;
     m7)
         case "${UNROLL_M7_SOURCE:-published}" in
             ct)
@@ -61,6 +59,11 @@ case "${UNROLL_MODE:-m7}" in
                 exit 2
                 ;;
         esac
+        ;;
+    wsm)
+        export UNROLL_SET=${UNROLL_SET:-wsm}
+        export UNROLL_RUNS=${UNROLL_RUNS:-$outputs/runs/unroll/$scroll-$scan-wsm}
+        export UNROLL_PAGE=${UNROLL_PAGE:-sheet-$scroll-$scan-trace-wsm}
         ;;
     *)
         echo "Unknown Trace mode: $UNROLL_MODE" >&2
@@ -108,10 +111,14 @@ build() {
 
 plan() {
     mkdir -p "$work"
-    ./run.sh unroll.winding.run_levels ready "$scroll" "$scan"
+    ./run.sh unroll.winding.umbilicus ready "$scroll" "$scan"
     python3 -I "$here/config.py" "$scroll" "$scan" --out "$work" "$@"
     if [ ! -s "$work/units_plan.json" ]; then
-        python3 -I "$here/plan.py" --m7-url "$(setting m7_url)" --out "$work"
+        if [ "${UNROLL_MODE:-m7}" = wsm ]; then
+            python3 -I "$here/plan.py" --ct-url "$(setting ct_url)" --out "$work"
+        else
+            python3 -I "$here/plan.py" --m7-url "$(setting m7_url)" --out "$work"
+        fi
     fi
 }
 
@@ -125,6 +132,14 @@ trace() {
     local lane=cuda
     if [ "$(uname)" = Darwin ]; then
         lane=apple
+    fi
+    if [ "$predictor" = wsm ]; then
+        if [ "$lane" != cuda ] || ! command -v nvcc >/dev/null 2>&1; then
+            echo "WSM mode requires the Linux CUDA lane." >&2
+            return 2
+        fi
+        python3 "$here/wsm_cuda/stream.py" --work "$work" --set-dir "$units_dir" "${names[@]}"
+        return
     fi
     local producer=$here/m7_cuda/stream.py
     case "$io" in auto | file | stream) ;; *)
@@ -299,18 +314,6 @@ all() {
     if [ "$rotate" -eq 1 ]; then
         options=(--rotate180)
     fi
-    if [ "${UNROLL_MODE:-m7}" = level ]; then
-        [ "$rotate" -eq 0 ] && [ "$from" != root ] || usage
-        if [ "$from" = plan ]; then
-            if [ "$mode" = queue ] || [ "$(uname)" != Darwin ]; then
-                ./run.sh unroll.level_schedule "$scroll:$scan"
-            else
-                ./run.sh unroll.level_pipeline run all "$scroll" --scan "$scan"
-            fi
-            return
-        fi
-        steps=(plan trace stitch layout read page)
-    fi
     prefix=unroll-$scroll-$scan-$(date +%s)-$$
     while IFS= read -r key; do
         case "$key" in
@@ -342,7 +345,7 @@ all() {
                     memory=6
                     cores=$work_cores
                     resources=(--link --gpu)
-                    if [ "${UNROLL_M7_SOURCE:-}" = ct ]; then memory=9; fi
+                    if [ "${UNROLL_M7_SOURCE:-}" = ct ] || [ "${UNROLL_MODE:-m7}" = wsm ]; then memory=9; fi
                     ;;
                 stitch)
                     memory=10
@@ -392,31 +395,6 @@ all() {
 run_stage() {
     local stage=$1
     shift
-    if [ "${UNROLL_MODE:-m7}" = level ]; then
-        case "$stage" in
-            plan)
-                ./run.sh unroll.winding.run_levels ready "$scroll" "$scan" "$@"
-                return
-                ;;
-            fit)
-                [ "$#" -eq 1 ] || usage
-                ./run.sh unroll.winding.run_levels unit "$scroll" "$1" "$scan"
-                return
-                ;;
-            trace | sheets) stage=sheets ;;
-            stitch | pieces) stage=pieces ;;
-            read) stage=ink ;;
-            page) stage=sheet ;;
-            layout | fetch | ink | sheet) ;;
-            all | queue)
-                all "$stage" "$@"
-                return
-                ;;
-            *) usage ;;
-        esac
-        ./run.sh unroll.level_pipeline run "$stage" "$scroll" --scan "$scan" "$@"
-        return
-    fi
     if [[ "$stage" == colab* ]] && { [ "${UNROLL_MODE:-m7}" != m7 ] || [ "${UNROLL_M7_SOURCE:-published}" != published ]; }; then
         echo "The Colab worker reads published m7. Run CT predictors on the native lane." >&2
         return 2

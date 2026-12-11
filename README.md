@@ -2,7 +2,7 @@
   <img src="docs/images/herculex-hero.png" width="100%" alt="HerculeX" />
 </div>
 
-HerculeX is a modular framework for virtually unwrapping carbonized Herculaneum scrolls from X-ray CT and reading their ink. Trace, HerculeX core, selects the surface with `--mode level|m7`.
+HerculeX is a modular framework for virtually unwrapping carbonized Herculaneum scrolls from X-ray CT and reading their ink. Trace, HerculeX core, selects the surface with `--mode m7|wsm`.
 
 - **m7** traces crests in published surface probabilities. Native m7 can also predict the surface from CT.
 - **level** detects sheet nodes directly in CT and fits integer winding levels to their graph.
@@ -119,7 +119,7 @@ cd HerculeX
 ./run.sh serve
 ```
 
-The catalog picks the scan when you pass a scroll name. Pass `SCROLL:SCAN` to choose another scan. Curl is `1` when radius grows with `atan2(y − cy, x − cx)`, or `-1` when it shrinks. Use `--umbilicus SOURCE` to select an installed centerline. Slab planning uses the published m7 mask at scan resolutions of 7.5–10.0 µm. A custom surface Zarr can be supplied to `plan --m7 URL`. Level mode works directly from CT. Both require an umbilicus. [Curl and centerlines](unroll/winding/README.md#curl-and-umbilicus)
+The catalog picks the scan when you pass a scroll name. Pass `SCROLL:SCAN` to choose another scan. Curl is `1` when radius grows with `atan2(y − cy, x − cx)`, or `-1` when it shrinks. Use `--umbilicus SOURCE` to select an installed centerline. Slab planning uses the published m7 mask at scan resolutions of 7.5–10.0 µm (`plan --m7 URL`), or CT directly in `--mode wsm` (`plan --ct-url URL`). Both require an umbilicus. [Curl and centerlines](unroll/winding/README.md#curl-and-umbilicus)
 
 Run `./run.sh setup spots` before using the spot tools that need DuckDB.
 
@@ -128,7 +128,7 @@ development packages through Homebrew on macOS or APT when run as root on Linux.
 On Linux, install the CUDA toolkit and cuDNN before setup. Set `CUDA_HOME` if your
 CUDA toolkit is outside `/usr/local/cuda`.
 
-`./run.sh unwrap --queue SCROLL:SCAN` schedules the default m7 pipeline on the Apple board. Select `--mode level` for direct CT segmentation. `--from read` resumes at ink inference. `--rotate180` turns a slab-based layout. A whole read can download several hundred gigabytes of CT. Set `HERCULEX_DATA` to place the data on another drive. [Stages and settings](unroll/README.md)
+`./run.sh unwrap --queue SCROLL:SCAN` schedules the default m7 pipeline on the Apple board. Select `--mode wsm` on Linux CUDA for Windings Segmentation Model tracing (`./run.sh weights fetch wsm`). `--from read` resumes at ink inference. `--rotate180` turns a slab-based layout. A whole read can download several hundred gigabytes of CT. Set `HERCULEX_DATA` to place the data on another drive. [Stages and settings](unroll/README.md)
 
 Start `./run.sh serve` and open <http://localhost:8765/sheets/index.html>.
 

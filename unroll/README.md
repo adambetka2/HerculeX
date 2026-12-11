@@ -1,13 +1,13 @@
 # unroll
 
-Trace 1.6 selects the surface with `./run.sh unwrap --mode level|m7`. `m7` is the default.
+Trace 1.6 selects the surface with `./run.sh unwrap --mode m7|wsm`. `m7` is the default.
 
 | Mode | Surface | Layout |
 | --- | --- | --- |
-| `level` | Structure-tensor sheet nodes from CT, exact integer winding fit | Seam joins and per-scan frame. [Level mode](LEVEL.md) |
 | `m7` | Published m7 probabilities or native m7 inference from CT | Stitched slab graphs, one papyrus strip |
+| `wsm` | Windings Segmentation Model (band, normal, 32-D embedding, phase) on Linux CUDA | Stitched slab graphs, one papyrus strip |
 
-The slab stages below apply to `m7`. The level mode uses the same Trace selector and keeps its per-scan output layout. [Level stages](LEVEL.md)
+Both modes share the same Trace stages and output layout. Fetch WSM weights with `./run.sh weights fetch wsm`.
 
 ## Prerequisites
 
@@ -79,7 +79,7 @@ Run a slab stage with `./run.sh unroll --mode m7 SCROLL SCAN STAGE [ARGS]`. The 
 | `UNROLL_RUNS` | `data/outputs/runs/unroll/SCROLL-SCAN` | Run directory (pieces, layout, HerculeX root, bricks, faces). |
 | `UNROLL_INK` | `reader-v3` | Ink model for `read` and `page` (see `./run.sh models`). |
 | `HERCULEX_BRICKS` | `RUNS/bricks` | Put temporary level-0 CT stores on a drive with room for the current and next bands. |
-| `UNROLL_MODE` | `m7` | Select `m7` or `level`. The command-line selector takes precedence. |
+| `UNROLL_MODE` | `m7` | Select `m7` or `wsm`. The command-line selector takes precedence. |
 | `UNROLL_M7_SOURCE` | `published` | Select `ct` to run native m7. Its graphs and runs use the `m7-ct` suffix. |
 | `UNROLL_TRACE_IO` | `auto` | CUDA accepts `stream` or `file` for published m7. Apple prefetches sparse slabs and reuses the previous slab's overlapping Zarr chunks. |
 | `UNROLL_LAYOUT` | `native` | Select `python` for the reference strip layout. |
@@ -130,7 +130,8 @@ Common tunable flags: `stitch --bridge N` (default `3` grid cells = 24 voxels), 
 | `trace.c`, `trace_apple/`, `trace_cuda/` | Tiled crest extraction and slab graphs. |
 | `stitch.c`, `stitch_apple/`, `stitch_cuda/` | Inter-slab matching, winding reconciliation and surface emission. |
 | `m7_apple/`, `m7_cuda/` | Native m7 inference backends. |
-| `detection/`, `winding/`, `level_layout/` | CT detector, shared winding solver and level layout. |
+| `wsm_weights.py`, `wsm_model.py`, `wsm_cuda/` | WSM checkpoint export, pure-PyTorch model, and CUDA Arch B streamer. |
+| `winding/` | Shared winding solver, flattening, umbilicus, and scroll axis. |
 | `build.sh` | Builds the native executables, CT reader and CUDA streaming library. |
 | `config.py`, `plan.py`, `fetch.py`, `units.py` | Scan config, papyrus mask/unit planning, S3 slab fetch, and local trace loop. |
 | `layout.c`, `layout.py`, `preview.py`, `root.py` | Native and reference strip layout, CT-atlas preview, and HerculeX outputs-root adapter. |

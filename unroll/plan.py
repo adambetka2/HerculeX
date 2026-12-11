@@ -28,23 +28,54 @@ def papyrus_mask(m7, depth):
     return mask
 
 
+def ct_scroll_mask(vol):
+    zero_frac = float((vol == 0).mean())
+    if zero_frac >= 0.10:
+        fg = vol > 0
+    else:
+        thr = max(1.0, float(np.percentile(vol, 50)) + 12.0)
+        fg = vol > thr
+    mask = np.zeros_like(fg, dtype=bool)
+    for z in range(fg.shape[0]):
+        s = fg[z]
+        if s.sum() < 50:
+            continue
+        f = ndi.binary_fill_holes(ndi.binary_closing(s, iterations=2))
+        lab, n = ndi.label(f)
+        if n == 0:
+            continue
+        sizes = ndi.sum(f, lab, range(1, n + 1))
+        mask[z] = lab == (1 + int(np.argmax(sizes)))
+    return ndi.binary_dilation(mask, iterations=1)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--m7-url", required=True)
+    ap.add_argument("--m7-url", default="")
+    ap.add_argument("--ct-url", default="")
     ap.add_argument("--out", required=True)
     ap.add_argument("--depth", type=float, default=13.0)
     ap.add_argument("--z-anchor", type=int, default=0)
     ap.add_argument("--unit-z", type=int, default=768)
     ap.add_argument("--step", type=int, default=576)
     args = ap.parse_args()
+    if not args.m7_url and not args.ct_url:
+        sys.exit("plan.py requires --m7-url or --ct-url")
     os.makedirs(args.out, exist_ok=True)
-    level4 = args.m7_url.rstrip("/").rsplit("/", 1)[0] + "/4"
-    path = os.path.join(args.out, "m7_L4.npy")
-    if not os.path.exists(path):
+    src_url = args.ct_url if args.ct_url else args.m7_url
+    level4 = src_url.rstrip("/").rsplit("/", 1)[0] + "/4"
+    cache = os.path.join(args.out, "ct_L4.npy" if args.ct_url else "m7_L4.npy")
+    if not os.path.exists(cache):
         shape = json.load(urllib.request.urlopen(level4 + "/.zarray"))["shape"]
-        fetch_box(level4, ((0, shape[0]), (0, shape[1]), (0, shape[2])), path, workers=16)
-    m7 = np.load(path) > 0
-    mask = papyrus_mask(m7, args.depth)
+        fetch_box(level4, ((0, shape[0]), (0, shape[1]), (0, shape[2])), cache, workers=16)
+    vol = np.load(cache)
+    if args.ct_url:
+        mask = ct_scroll_mask(vol)
+        kept_src = int(mask.sum())
+    else:
+        m7 = vol > 0
+        mask = papyrus_mask(m7, args.depth)
+        kept_src = int((m7 & mask).sum())
     np.save(os.path.join(args.out, "papyrus_mask_L4.npy"), mask)
     np.savez_compressed(
         os.path.join(args.out, "papyrus_mask_L4.npz"),
@@ -52,9 +83,7 @@ def main():
         shape=np.array(mask.shape),
     )
     mask.astype(np.uint8).tofile(os.path.join(args.out, "papyrus_mask_L4.u8"))
-    full = json.load(urllib.request.urlopen(args.m7_url.rstrip("/") + "/.zarray"))[
-        "shape"
-    ]
+    full = json.load(urllib.request.urlopen(src_url.rstrip("/") + "/.zarray"))["shape"]
     full_z = int(full[0])
     units = []
     k = 0
@@ -88,12 +117,8 @@ def main():
         if z1 >= full_z:
             break
         k += 1
-    Path(os.path.join(args.out, "units_plan.json")).write_text(
-        json.dumps(units, indent=1)
-    )
-    print(
-        f"{len(units)} units, mask keeps {int((m7 & mask).sum())} of {int(m7.sum())} m7 voxels at level 4"
-    )
+    Path(os.path.join(args.out, "units_plan.json")).write_text(json.dumps(units, indent=1))
+    print(f"{len(units)} units, mask keeps {kept_src} voxels at level 4")
 
 
 if __name__ == "__main__":

@@ -2,9 +2,7 @@
 #include "storage/storage.h"
 #include "scans/scans.h"
 #include "sampling/sampling.h"
-#include "unroll/detection/detection.h"
 #include "unroll/winding/level.h"
-#include "unroll/level_layout/layout.h"
 #include "ink/ink.h"
 #if __has_include("synthetic/three_d/spec.c")
 #define HX_LOCAL_SYNTHETIC 1
@@ -43,9 +41,9 @@
 #include "synthetic/three_d/tune.c"
 #include "synthetic/three_d/solver_view.c"
 #endif
-#define HX_RULER_CLI
-#include "calibrate/unwrap/raw_sheet_ruler.c"
-#undef HX_RULER_CLI
+#define HX_MESH_REF
+#include "calibrate/unwrap/sheet_wrap_score.c"
+#undef HX_MESH_REF
 #include "viewer/website.h"
 #if defined(HX_LOCAL_SYNTHETIC) && defined(__APPLE__)
 #include "synthetic/three_d/gallery.c"
@@ -71,12 +69,7 @@ int hx_chunk_usage_main(int argc, char **argv);
 int hx_chunk_evict_main(int argc, char **argv);
 int hx_chunk_resolve_main(int argc, char **argv);
 int hx_chunk_fetch_main(int argc, char **argv);
-int hx_wrap_study_main(int argc, char **argv);
-int hx_wrap_survey_main(int argc, char **argv);
-int hx_wrap_truth_main(int argc, char **argv);
 int hx_mesh_reference_main(int argc, char **argv);
-int hx_sheet_scoring_main(int argc, char **argv);
-int hx_controls_main(int argc, char **argv);
 
 int catalog_command(int argc, char **argv) { return hx_scan_catalog_main(argc + 1, argv - 1); }
 
@@ -130,15 +123,10 @@ static int syn_inject_dispatch(int argc, char **argv) {
 #endif
 
 Command commands[] = {
-    {"status", hx_pipeline_status, "[SCROLL ...] [--scan ID]  what is done"},
     {"catalog", catalog_command, "[SCROLL]  the scan catalog and each scroll's survey scan"},
     {"paths", paths_command, "[data|library|outputs]  resolved data folders"},
-    {"sheets", sheets_command, "SCROLL [--scan ID]  sheet nodes per unit of brick rows"},
-    {"pieces", pieces_command, "SCROLL [--scan ID]  winding levels, pieces and the frame"},
-    {"fit", fit_command, "SCROLL SCAN UNIT  the level fit of one unit"},
     {"curl", curl_command, "SCROLL SCAN 1|-1  set a scan's curl by hand"},
     {"umbilicus", umbilicus_command, "SCROLL SCAN [SOURCE]  show or keep a scan's umbilicus"},
-    {"layout", layout_command, "SCROLL [--scan ID]  every piece placed on one sheet"},
     {"sample", sample_command, "SCROLL SCAN UNIT PIECE  one piece's layer stack"},
     {"fetch", fetch_command, "SCROLL [--scan ID]  CT for the read, fetched as units finish"},
     {"ink", ink_command, "SCROLL SCAN  layer stacks, written faces and ink maps"},
@@ -172,15 +160,7 @@ Command commands[] = {
 #ifdef HX_LOCAL_DATA_AUDIT
     {"data.catalog.catalog", data_audit_command, ""},
 #endif
-    {"unroll.level_pipeline", hx_pipeline_main, 0},
-    {"unroll.level_schedule", hx_unwrap_main, 0},
-    {"unroll.detection.detect_nodes", hx_detection_main, 0},
-    {"unroll.winding.run_levels", hx_levels_main, 0},
     {"unroll.winding.umbilicus", hx_umbilicus_main, 0},
-    {"unroll.level_layout.seams", hx_seams_main, 0},
-    {"unroll.level_layout.mosaic_layout", hx_layout_rows_main, 0},
-    {"unroll.winding.scroll_layout", hx_layout_framed_main, 0},
-    {"runner.sheet_stage", hx_sheet_main, 0},
     {"runner.review_page", publish_command, ""},
     {"storage.route_database", hx_route_index, 0},
     {"scans.catalog.scan_catalog", hx_scan_catalog_main, 0},
@@ -193,8 +173,6 @@ Command commands[] = {
     {"scans.chunks.evict", hx_chunk_evict_main, 0},
     {"scans.chunks.resolve", hx_chunk_resolve_main, 0},
     {"scans.chunks.fetch", hx_chunk_fetch_main, 0},
-    {"runner.pipeline", hx_pipeline_main, 0},
-    {"runner.unwrap", hx_unwrap_main, 0},
     {"viewer.sheet_tiles", hx_sheet_tiles_main, 0},
     {"viewer.refresh_viewers", hx_refresh_viewers_main, 0},
     {"viewer.site_server", serve_command, ""},
@@ -230,13 +208,7 @@ Command commands[] = {
     {"calibration.survey.scroll_survey", survey_command, ""},
     {"calibration.survey.survey_fetch", survey_fetch_command, ""},
 #endif
-    {"calibrate.unwrap.sheet_wrap_study", hx_wrap_study_main, 0},
-    {"calibrate.unwrap.sheet_wrap_survey", hx_wrap_survey_main, 0},
-    {"calibrate.unwrap.sheet_wrap_truth", hx_wrap_truth_main, 0},
     {"calibrate.unwrap.mesh_reference", hx_mesh_reference_main, 0},
-    {"calibrate.unwrap.sheet_scoring", hx_sheet_scoring_main, 0},
-    {"calibrate.unwrap.raw_sheet_ruler", hx_raw_ruler_main, 0},
-    {"calibrate.unwrap.sheet_controls", hx_controls_main, 0},
     {"calibrate.bench.score", bench_score_command, ""},
     {"calibrate.bench.score_check", bench_score_check_command, ""},
     {"calibrate.bench.results", bench_results_command, ""},
@@ -247,13 +219,7 @@ Command commands[] = {
     {"calibrate.bench.ridge", bench_ridge_command, ""},
     {"calibrate.bench.qa", bench_qa_command, ""},
     {"calibrate.bench.v1_sources", bench_v1_sources_command, ""},
-    {"calibration.unwrap.sheet_wrap_study", hx_wrap_study_main, 0},
-    {"calibration.unwrap.sheet_wrap_survey", hx_wrap_survey_main, 0},
-    {"calibration.unwrap.sheet_wrap_truth", hx_wrap_truth_main, 0},
     {"calibration.unwrap.mesh_reference", hx_mesh_reference_main, 0},
-    {"calibration.unwrap.sheet_scoring", hx_sheet_scoring_main, 0},
-    {"calibration.unwrap.raw_sheet_ruler", hx_raw_ruler_main, 0},
-    {"calibration.unwrap.sheet_controls", hx_controls_main, 0},
     {"calibration.bench.score", bench_score_command, ""},
     {"calibration.bench.score_check", bench_score_check_command, ""},
     {"calibration.bench.results", bench_results_command, ""},

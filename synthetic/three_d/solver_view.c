@@ -15,7 +15,9 @@ static const char *const view_controls[] = {"PHerc0139-20250728140407-rows-0007-
     "PHerc1667-20231117161658-rows-0008-0020", "PHerc0172-20241024131839-rows-0010-0022",
     "PHercParis4-20230205180739-rows-0010-0022"};
 
-json_object *hx_solver_window_fit(const char *unit, const char *out, int first, int last);
+static json_object *hx_solver_window_fit(const char *unit, const char *out, int first, int last) {
+    return NULL;
+}
 
 typedef struct {
     i64 raw, kept, edges, occupied, in_pieces, between, distinct;

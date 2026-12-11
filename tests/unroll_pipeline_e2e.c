@@ -139,9 +139,9 @@ static int command_fixture(int argc, char **argv) {
             fmt(&memory, "%s/unwrapping/level/S/V/faces/level-0%s/ink.png", base, suffix);
         need(!unlink(face) || errno == ENOENT, "cannot consume fixture face");
     } else {
-        need(!strcmp(argv[0], "board") || !strcmp(argv[0], "unroll.winding.run_levels") ||
-                !strcmp(argv[0], "unroll.winding.umbilicus") || !strcmp(argv[0], "curl") ||
-                !strcmp(argv[0], "card") || !strcmp(argv[0], "viewer.sheet_tiles"),
+        need(!strcmp(argv[0], "board") || !strcmp(argv[0], "unroll.winding.umbilicus") ||
+                !strcmp(argv[0], "curl") || !strcmp(argv[0], "card") ||
+                !strcmp(argv[0], "viewer.sheet_tiles"),
             "unexpected command: %s", argv[0]);
     }
     return 0;
@@ -302,7 +302,12 @@ int main(int argc, char **argv) {
     need(equals(sentinel, "existing pieces"), "a failed stitch removed earlier pieces");
     need(strstr(audit(2, "unroll", "--mode", "unknown", "S", "V", "trace"), "Unknown Trace mode"),
         "invalid surface mode was accepted");
-    audit(0, "unroll", "--mode", "level", "S", "V", "plan");
+    need(strstr(audit(2, "unroll", "--mode", "level", "S", "V", "plan"), "Unknown Trace mode"),
+        "deleted level mode was accepted");
+#ifdef __APPLE__
+    need(strstr(audit(2, "unroll", "--mode", "wsm", "S", "V", "trace"), "Linux CUDA"),
+        "wsm mode did not report CUDA-only requirement on macOS");
+#endif
     need(!unlink(at("work with spaces/units/missing/record.json")), "cannot remove fixture record");
     need(strstr(audit(1, "unroll", "S", "V", "stitch"), "unfinished") &&
             equals(sentinel, "existing pieces"),

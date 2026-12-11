@@ -1,10 +1,22 @@
+import bisect
 import ctypes as ct
 import itertools
 import math
-from collections import Counter, deque
+from collections import Counter, defaultdict, deque
 from pathlib import Path
 
 import numpy as np
+
+
+def positions(begin, end, tile, step):
+    last = max(begin, end - tile)
+    return sorted(set(range(begin, last + 1, step)) | {last})
+
+
+def intersect(a, b):
+    return tuple(
+        (max(lo, l), min(hi, h)) for (lo, hi), (l, h) in zip(a, b, strict=True)
+    )
 
 
 def relative(box, origin):

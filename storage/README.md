@@ -9,11 +9,9 @@ By default, both roots live under `data/` in the repository checkout (symlinks a
 | Folder | Override | Contents |
 | --- | --- | --- |
 | `data/library/` | `HERCULEX_LIBRARY` | Inputs and persistent state: scan catalog, published products, model weights (`weights/`), controls, studies, trace work cache (`cache/unroll/`), CT brick cache (`cache/bricks/`), and append-only hand marks (`marks/`). |
-| `data/outputs/` | `HERCULEX_OUTPUTS` | Pipeline outputs: `runs/unroll/` (m7 strips), `unwrapping/nodes/` and `unwrapping/level/` (Trace level mode), `stacks/` (layer stacks), `website/` (viewer pages and tiles), `bench/` (truth controls and scores), and `cache/chunks/` (level-0 Zarr chunk store). |
+| `data/outputs/` | `HERCULEX_OUTPUTS` | Pipeline outputs: `runs/unroll/` (Trace strips), `unwrapping/level/` (per-scan curl/axis and materialized roots), `stacks/` (layer stacks), `website/` (viewer pages and tiles), `bench/` (truth controls and scores), and `cache/chunks/` (level-0 Zarr chunk store). |
 
 Set `HERCULEX_DATA` to move both folders together, `HERCULEX_BRICKS` to move `cache/bricks/`, and `HERCULEX_CHUNKS` to move `cache/chunks/`.
-
-Trace level mode indexes completed units in `unwrapping/level_route.sqlite`; rebuild it with `./run.sh unroll.level_pipeline index`.
 
 ## Files
 

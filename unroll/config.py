@@ -25,12 +25,31 @@ def m7_url(volume):
     return BUCKET + sorted(paths)[-1].rstrip("/") + "/0" if paths else ""
 
 
+def ct_url(volume):
+    for entry in volume.get("data", []):
+        if entry.get("type") != "ome-zarr":
+            continue
+        origins = entry.get("origins") or []
+        if not origins:
+            continue
+        item = origins[0]
+        roots = item.get("access_roots") or []
+        if not roots:
+            continue
+        root = roots[0]["url"].rstrip("/")
+        if root.startswith("s3://"):
+            root = f"https://{root[5:]}.s3.us-east-1.amazonaws.com"
+        return f"{root}/{item['path'].strip('/')}/0"
+    return ""
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("scroll")
     ap.add_argument("scan")
     ap.add_argument("--out", required=True)
     ap.add_argument("--m7", default="")
+    ap.add_argument("--ct-url", default="")
     args = ap.parse_args()
     library = data_root("library")
     outputs = data_root("outputs")
@@ -62,11 +81,13 @@ def main():
             f"run ./run.sh unroll.winding.umbilicus {args.scroll} {args.scan}"
         )
     url = args.m7 or m7_url(volume)
-    if not url:
+    ct = args.ct_url or ct_url(volume)
+    shape_url = ct if (args.ct_url or not url) else url
+    if not shape_url:
         sys.exit(
-            f"{args.scroll} {args.scan} has no published m7 prediction: pass --m7 URL of a surface zarr level"
+            f"{args.scroll} {args.scan} has no published m7 or CT zarr: pass --m7 or --ct-url"
         )
-    shape = json.load(urllib.request.urlopen(url.rstrip("/") + "/.zarray"))["shape"]
+    shape = json.load(urllib.request.urlopen(shape_url.rstrip("/") + "/.zarray"))["shape"]
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(axis_path, out / "axis.json")
@@ -79,6 +100,7 @@ def main():
         "voxel_um": voxel,
         "curl": int(curl["curl"]),
         "m7_url": url,
+        "ct_url": ct,
         "shape": ",".join(str(int(v)) for v in shape),
     }
     (out / "scan.json").write_text(json.dumps(settings, indent=1) + "\n")
