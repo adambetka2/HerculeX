@@ -268,58 +268,13 @@ static int write_tiff_f32(const char *path, const float *data, int h, int w) {
 
 static inline int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
-static inline float fused_score_at(
-    const uint8_t *su8, const uint8_t *bu8, const int8_t *pi8, size_t vox, size_t idx) {
-    (void)vox;
+static inline float surface_score_at(const uint8_t *su8, size_t idx) {
     float s = su8[idx] * (1.0f / 255.0f);
-    if (s < 0.02f)
-        return 0.0f;
-    if (bu8)
-        s *= fmaxf(0.0f, 1.0f - 0.80f * (bu8[idx] * (1.0f / 255.0f)));
-    if (pi8) {
-        float cw = pi8[idx] * (1.0f / 127.0f);
-        s *= fmaxf(0.15f, 0.85f + 0.25f * cw);
-    }
-    return s;
+    return s < 0.02f ? 0.0f : s;
 }
 
-static inline float sample_fused_trilinear(const uint8_t *su8, const uint8_t *bu8,
-    const int8_t *pi8, int Z, int Y, int X, float z, float y, float x) {
-    if (z < 0.0f)
-        z = 0.0f;
-    else if (z > Z - 1.0001f)
-        z = Z - 1.0001f;
-    if (y < 0.0f)
-        y = 0.0f;
-    else if (y > Y - 1.0001f)
-        y = Y - 1.0001f;
-    if (x < 0.0f)
-        x = 0.0f;
-    else if (x > X - 1.0001f)
-        x = X - 1.0001f;
-    int iz = (int)z, iy = (int)y, ix = (int)x;
-    float fz = z - iz, fy = y - iy, fx = x - ix;
-    int iz1 = iz + (iz + 1 < Z), iy1 = iy + (iy + 1 < Y), ix1 = ix + (ix + 1 < X);
-    size_t pl = (size_t)Y * X, vox = (size_t)Z * pl;
-    float s000 = fused_score_at(su8, bu8, pi8, vox, (size_t)iz * pl + (size_t)iy * X + ix);
-    float s001 = fused_score_at(su8, bu8, pi8, vox, (size_t)iz * pl + (size_t)iy * X + ix1);
-    float s010 = fused_score_at(su8, bu8, pi8, vox, (size_t)iz * pl + (size_t)iy1 * X + ix);
-    float s011 = fused_score_at(su8, bu8, pi8, vox, (size_t)iz * pl + (size_t)iy1 * X + ix1);
-    float s100 = fused_score_at(su8, bu8, pi8, vox, (size_t)iz1 * pl + (size_t)iy * X + ix);
-    float s101 = fused_score_at(su8, bu8, pi8, vox, (size_t)iz1 * pl + (size_t)iy * X + ix1);
-    float s110 = fused_score_at(su8, bu8, pi8, vox, (size_t)iz1 * pl + (size_t)iy1 * X + ix);
-    float s111 = fused_score_at(su8, bu8, pi8, vox, (size_t)iz1 * pl + (size_t)iy1 * X + ix1);
-    float c00 = s000 * (1.0f - fx) + s001 * fx;
-    float c01 = s010 * (1.0f - fx) + s011 * fx;
-    float c10 = s100 * (1.0f - fx) + s101 * fx;
-    float c11 = s110 * (1.0f - fx) + s111 * fx;
-    float c0 = c00 * (1.0f - fy) + c01 * fy;
-    float c1 = c10 * (1.0f - fy) + c11 * fy;
-    return c0 * (1.0f - fz) + c1 * fz;
-}
-
-static inline float sample_u8_trilinear(
-    const uint8_t *vol, int Z, int Y, int X, float z, float y, float x) {
+static inline float sample_surface_trilinear(
+    const uint8_t *su8, int Z, int Y, int X, float z, float y, float x) {
     if (z < 0.0f)
         z = 0.0f;
     else if (z > Z - 1.0001f)
@@ -336,45 +291,21 @@ static inline float sample_u8_trilinear(
     float fz = z - iz, fy = y - iy, fx = x - ix;
     int iz1 = iz + (iz + 1 < Z), iy1 = iy + (iy + 1 < Y), ix1 = ix + (ix + 1 < X);
     size_t pl = (size_t)Y * X;
-    float s000 = vol[(size_t)iz * pl + (size_t)iy * X + ix];
-    float s001 = vol[(size_t)iz * pl + (size_t)iy * X + ix1];
-    float s010 = vol[(size_t)iz * pl + (size_t)iy1 * X + ix];
-    float s011 = vol[(size_t)iz * pl + (size_t)iy1 * X + ix1];
-    float s100 = vol[(size_t)iz1 * pl + (size_t)iy * X + ix];
-    float s101 = vol[(size_t)iz1 * pl + (size_t)iy * X + ix1];
-    float s110 = vol[(size_t)iz1 * pl + (size_t)iy1 * X + ix];
-    float s111 = vol[(size_t)iz1 * pl + (size_t)iy1 * X + ix1];
+    float s000 = surface_score_at(su8, (size_t)iz * pl + (size_t)iy * X + ix);
+    float s001 = surface_score_at(su8, (size_t)iz * pl + (size_t)iy * X + ix1);
+    float s010 = surface_score_at(su8, (size_t)iz * pl + (size_t)iy1 * X + ix);
+    float s011 = surface_score_at(su8, (size_t)iz * pl + (size_t)iy1 * X + ix1);
+    float s100 = surface_score_at(su8, (size_t)iz1 * pl + (size_t)iy * X + ix);
+    float s101 = surface_score_at(su8, (size_t)iz1 * pl + (size_t)iy * X + ix1);
+    float s110 = surface_score_at(su8, (size_t)iz1 * pl + (size_t)iy1 * X + ix);
+    float s111 = surface_score_at(su8, (size_t)iz1 * pl + (size_t)iy1 * X + ix1);
     float c00 = s000 * (1.0f - fx) + s001 * fx;
     float c01 = s010 * (1.0f - fx) + s011 * fx;
     float c10 = s100 * (1.0f - fx) + s101 * fx;
     float c11 = s110 * (1.0f - fx) + s111 * fx;
     float c0 = c00 * (1.0f - fy) + c01 * fy;
     float c1 = c10 * (1.0f - fy) + c11 * fy;
-    return (c0 * (1.0f - fz) + c1 * fz) * (1.0f / 255.0f);
-}
-
-static inline float sample_dir_aff(const uint8_t *au8, size_t vox, int Z, int Y, int X, float z,
-    float y, float x, float tx, float ty, float tz) {
-    float az = sample_u8_trilinear(au8, Z, Y, X, z, y, x);
-    float ay = sample_u8_trilinear(au8 + vox, Z, Y, X, z, y, x);
-    float ax = sample_u8_trilinear(au8 + 2 * vox, Z, Y, X, z, y, x);
-    float denom = tx * tx + ty * ty + tz * tz + 1e-6f;
-    return (tz * tz * az + ty * ty * ay + tx * tx * ax) / denom;
-}
-
-static inline float sample_centerline_score(const uint8_t *su8, const uint8_t *bu8,
-    const int8_t *pi8, int Z, int Y, int X, float z, float y, float x, float nz, float ny,
-    float nx) {
-    static const float off[5] = {-1.5f, -0.75f, 0.0f, 0.75f, 1.5f};
-    static const float wt[5] = {0.10f, 0.24f, 0.32f, 0.24f, 0.10f};
-    float acc = 0.0f;
-    for (int k = 0; k < 5; k++)
-        acc += wt[k] *
-            sample_fused_trilinear(
-                su8, bu8, pi8, Z, Y, X, z + off[k] * nz, y + off[k] * ny, x + off[k] * nx);
-    if (bu8)
-        acc -= 0.75f * sample_u8_trilinear(bu8, Z, Y, X, z, y, x);
-    return acc;
+    return c0 * (1.0f - fz) + c1 * fz;
 }
 
 static int gaussian_1d_kernel(float sigma, float *k, int max_r) {
@@ -805,8 +736,6 @@ typedef struct {
     int pz0, py0, px0;
     int cz0, cz1, cy0, cy1, cx0, cx1;
     const float *s_sm, *nx, *ny, *nz;
-    const uint8_t *barrier, *spacing;
-    const int8_t *phase;
     float s_min, curv_min;
     CrestList *per_z;
 } CrestCtx;
@@ -820,8 +749,6 @@ static void extract_crest_job(void *arg, size_t idx) {
     if (gz <= 0 || gz >= c->gZ - 1)
         return;
     size_t tpl = (size_t)c->tY * c->tX;
-    size_t gpl = (size_t)c->gY * c->gX;
-    size_t gvox = (size_t)c->gZ * gpl;
     CrestList *out = &c->per_z[idx];
     int64_t cap = 2048;
     CrestPt *pts = malloc((size_t)cap * sizeof(*pts));
@@ -843,9 +770,6 @@ static void extract_crest_job(void *arg, size_t idx) {
             size_t i = (size_t)z * tpl + (size_t)y * c->tX + x;
             float v0 = c->s_sm[i];
             if (v0 < c->s_min)
-                continue;
-            size_t gi = (size_t)gz * gpl + (size_t)gy * c->gX + gx;
-            if (c->barrier && c->barrier[gi] > 140)
                 continue;
             float nxi = c->nx[i], nyi = c->ny[i], nzi = c->nz[i];
             float vp1 = trilinear(c->s_sm, c->tZ, c->tY, c->tX, z + nzi, y + nyi, x + nxi);
@@ -870,13 +794,6 @@ static void extract_crest_job(void *arg, size_t idx) {
                 }
                 pts = grown;
             }
-            float cw = 1.0f, sw = 0.0f, spc = 12.0f;
-            if (c->phase) {
-                cw = c->phase[gi] / 127.0f;
-                sw = c->phase[gvox + gi] / 127.0f;
-            }
-            if (c->spacing)
-                spc = fmaxf(3.0f, (float)c->spacing[gi] * 0.25f);
             pts[cnt++] = (CrestPt){.x = (float)gx + delta * nxi,
                 .y = (float)gy + delta * nyi,
                 .z = (float)gz + delta * nzi,
@@ -884,9 +801,9 @@ static void extract_crest_job(void *arg, size_t idx) {
                 .ny = nyi,
                 .nz = nzi,
                 .score = v0,
-                .cos_w = cw,
-                .sin_w = sw,
-                .spacing = spc};
+                .cos_w = 1.0f,
+                .sin_w = 0.0f,
+                .spacing = 12.0f};
         }
     }
     out->pts = pts;
@@ -1498,8 +1415,7 @@ typedef struct {
     const uint8_t *known, *locked;
     int h, w, Z, Y, X;
     int64_t z0, y0, x0;
-    const uint8_t *su8, *bu8;
-    const int8_t *pi8;
+    const uint8_t *su8;
     double search_r;
     double *delta, *weight, *gnx, *gny, *gnz;
 } LockCtx;
@@ -1549,8 +1465,8 @@ static void lock_row_job(void *arg, size_t r_idx) {
         float sbuf[35];
         for (int k = 0; k < npts; k++) {
             double t = (k - half - pad) * dt;
-            sbuf[k] = sample_fused_trilinear(lc->su8, lc->bu8, lc->pi8, lc->Z, lc->Y, lc->X,
-                (float)(pz + t * nz), (float)(py + t * ny), (float)(px + t * nx));
+            sbuf[k] = sample_surface_trilinear(lc->su8, lc->Z, lc->Y, lc->X, (float)(pz + t * nz),
+                (float)(py + t * ny), (float)(px + t * nx));
         }
         float best_val = -1e9f, best_raw = 0.0f;
         double best_t = 0.0;
@@ -1577,8 +1493,7 @@ static void lock_row_job(void *arg, size_t r_idx) {
 
 static void lock_grid_to_crest(double *grid, const uint8_t *known, const uint8_t *locked, int h,
     int w, int64_t z0, int64_t y0, int64_t x0, int Z, int Y, int X, const uint8_t *su8,
-    const uint8_t *bu8, const int8_t *pi8, const HxAxisKnot *axis, int64_t axis_count,
-    double search_r) {
+    const HxAxisKnot *axis, int64_t axis_count, double search_r) {
     (void)axis;
     (void)axis_count;
     size_t n = (size_t)h * w;
@@ -1609,8 +1524,6 @@ static void lock_grid_to_crest(double *grid, const uint8_t *known, const uint8_t
         .y0 = y0,
         .x0 = x0,
         .su8 = su8,
-        .bu8 = bu8,
-        .pi8 = pi8,
         .search_r = search_r,
         .delta = delta,
         .weight = weight,
@@ -1694,8 +1607,7 @@ typedef struct {
     int Z, Y, X, curl, stride, min_nodes, arap_rounds, no_lock, fill_reach, fair_rounds;
     int max_hole_cells, verbose;
     double voxel_um;
-    const uint8_t *su8, *bu8;
-    const int8_t *pi8;
+    const uint8_t *su8;
     const HxAxisKnot *axis;
     int64_t axis_count;
     const Surfel *surfels;
@@ -2145,7 +2057,7 @@ static void emit_piece(EmitCtx *ec, const int32_t *mem, int32_t n, const int32_t
 
     if (!ec->no_lock)
         lock_grid_to_crest(grid, known, locked, gh, gw, ec->box[0], ec->box[2], ec->box[4], ec->Z,
-            ec->Y, ec->X, ec->su8, ec->bu8, ec->pi8, ec->axis, ec->axis_count, 2.5);
+            ec->Y, ec->X, ec->su8, ec->axis, ec->axis_count, 2.5);
 
     if (ec->fair_rounds > 0)
         tangential_isometric_fair(grid, known, locked, gh, gw, (double)ec->stride,
@@ -2344,9 +2256,7 @@ static void emit_piece(EmitCtx *ec, const int32_t *mem, int32_t n, const int32_t
 typedef struct {
     const Surfel *surfels;
     const int32_t *cell_first;
-    const uint8_t *su8, *bu8, *au8;
-    const int8_t *pi8;
-    size_t vox;
+    const uint8_t *su8;
     int64_t X, Y, Z, GX, GY, GZ;
     int64_t box[6];
     int stride;
@@ -2365,9 +2275,7 @@ static void direct_edge_worker(void *ctx, size_t cz_sz) {
         return;
     const Surfel *surfels = j->surfels;
     const int32_t *cell_first = j->cell_first;
-    const uint8_t *su8 = j->su8, *bu8 = j->bu8, *au8 = j->au8;
-    const int8_t *pi8 = j->pi8;
-    size_t vox = j->vox;
+    const uint8_t *su8 = j->su8;
     int64_t X = j->X, Y = j->Y, Z = j->Z, GX = j->GX, GY = j->GY, GZ = j->GZ;
     int stride = j->stride;
     float max_dt = j->max_dt, max_dn = j->max_dn;
@@ -2415,38 +2323,22 @@ static void direct_edge_worker(void *ctx, size_t cz_sz) {
                                 float mx = 0.5f * (su->x + sv->x) - j->box[4];
                                 float my = 0.5f * (su->y + sv->y) - j->box[2];
                                 float mz = 0.5f * (su->z + sv->z) - j->box[0];
-                                float s0 =
-                                    sample_fused_trilinear(su8, bu8, pi8, Z, Y, X, mz, my, mx);
-                                float sp0 = sample_fused_trilinear(su8, bu8, pi8, Z, Y, X,
-                                    mz + 0.75f * naz, my + 0.75f * nay, mx + 0.75f * nax);
-                                float sm0 = sample_fused_trilinear(su8, bu8, pi8, Z, Y, X,
-                                    mz - 0.75f * naz, my - 0.75f * nay, mx - 0.75f * nax);
+                                float s0 = sample_surface_trilinear(su8, Z, Y, X, mz, my, mx);
+                                float sp0 = sample_surface_trilinear(su8, Z, Y, X, mz + 0.75f * naz,
+                                    my + 0.75f * nay, mx + 0.75f * nax);
+                                float sm0 = sample_surface_trilinear(su8, Z, Y, X, mz - 0.75f * naz,
+                                    my - 0.75f * nay, mx - 0.75f * nax);
                                 float smid = fmaxf(s0, fmaxf(sp0, sm0));
                                 if (smid < 0.12f)
                                     continue;
-                                if (bu8 && sample_u8_trilinear(bu8, Z, Y, X, mz, my, mx) > 0.57f)
-                                    continue;
-                                float aff_mul = 1.0f;
-                                if (au8) {
-                                    float a_dir =
-                                        sample_dir_aff(au8, vox, Z, Y, X, mz, my, mx, vx, vy, vz);
-                                    if (a_dir < 0.22f)
-                                        continue;
-                                    aff_mul = 0.40f + 0.90f * a_dir;
-                                }
-                                float sp = sample_fused_trilinear(su8, bu8, pi8, Z, Y, X,
-                                    mz + 2.2f * naz, my + 2.2f * nay, mx + 2.2f * nax);
-                                float sm = sample_fused_trilinear(su8, bu8, pi8, Z, Y, X,
-                                    mz - 2.2f * naz, my - 2.2f * nay, mx - 2.2f * nax);
+                                float sp = sample_surface_trilinear(su8, Z, Y, X, mz + 2.2f * naz,
+                                    my + 2.2f * nay, mx + 2.2f * nax);
+                                float sm = sample_surface_trilinear(su8, Z, Y, X, mz - 2.2f * naz,
+                                    my - 2.2f * nay, mx - 2.2f * nax);
                                 if (smid < 0.72f * fmaxf(sp, sm))
                                     continue;
-                                if (pi8) {
-                                    float dotp = su->cos_w * sv->cos_w + su->sin_w * sv->sin_w;
-                                    if (dotp < 0.0f)
-                                        continue;
-                                }
                                 float w = sqrtf(fmaxf(0.0f, fminf(su->score, sv->score) * smid)) *
-                                    ca * expf(-0.5f * (dn / 1.2f) * (dn / 1.2f)) * aff_mul;
+                                    ca * expf(-0.5f * (dn / 1.2f) * (dn / 1.2f));
                                 if (lcnt == lcap) {
                                     lcap *= 2;
                                     loc = realloc(loc, (size_t)lcap * sizeof(*loc));
@@ -2720,48 +2612,44 @@ static int cuda_surfels(const HxCrestSurfel *made, int64_t count, const HxAxisKn
 #endif
 
 static int usage(void) {
-    fputs(
-        "Usage: unroll-trace (--surface UNIT.npy | --field DIR) --box z0:z1,y0:y1,x0:x1 "
-        "--axis AXIS.json --out DIR [OPTION...]\n"
-        "Input and output\n"
-        "  --surface UNIT.npy       m7 surface prediction of the box (uint8, z y x)\n"
-        "  --field DIR              a field folder instead of --surface\n"
-        "  --box z0:z1,y0:y1,x0:x1  where the array lies in the scan, in voxels\n"
-        "  --axis AXIS.json         the scan's umbilicus\n"
-        "  --out DIR                the unit's record, and its pieces unless --skip-emit\n"
-        "  --save-graph DIR         write the unit graph (surfels.bin) that unroll-stitch reads\n"
-        "  --skip-emit              write no pieces; unroll-stitch emits them\n"
-        "  --sample NAME --scan ID  names for the records\n"
-        "Scan\n"
-        "  --curl +1|-1             hand-set curl (default +1)\n"
-        "  --voxel UM               voxel size in micrometres (default 9.362)\n"
-        "  --stride N               surfel grid in voxels (default 8)\n"
-        "Sheet tracing\n"
-        "  --smin X                 lowest surface value on a crest (default 0.14)\n"
-        "  --curvmin X              lowest crest curvature (default 0.006)\n"
-        "  --bridge VOX             tangential gap-bridge reach in voxels (default 28)\n"
-        "  --patch-r X              largest patch radius in strides (default 4)\n"
-        "  --stitch VOX             first stitch reach (default 40)\n"
-        "  --consolidate VOX        second stitch reach (default 84)\n"
-        "  --min-nodes N            smallest piece in surfels (default 48)\n"
-        "Winding solve\n"
-        "  --anchor PATH            tie the unit to a saved unit graph, or to every overlapping "
-        "graph in a folder\n"
-        "  --anchor-weight W        weight per matched anchor surfel (default 20)\n"
-        "  --skip-cost X            relative cost of a ray step over a layer (default 0.35)\n"
-        "  --min-votes N            reweighted draws of 8 that a merge needs (default 6)\n"
-        "  --draw-jobs N            draws solved at once (default min(8, online CPU cores))\n"
-        "Pieces written without --skip-emit\n"
-        "  --fill-reach N  --fair N  --max-hole N  --arap N  --no-lock\n"
-        "Field folders\n"
-        "  --no-bar  --no-nrm  --no-pha  --no-aff   ignore the barrier, normal, phase or affinity "
-        "map\n"
-        "CUDA builds\n"
-        "  --no-cuda  --no-cuda-crest  --no-cuda-flow   every stage, the crest or the min-cut on "
-        "the "
-        "CPU\n"
-        "Diagnostics\n"
-        "  --timings  --verbose\n",
+    fputs("Usage: unroll-trace (--surface UNIT.npy | --field DIR) --box z0:z1,y0:y1,x0:x1 "
+          "--axis AXIS.json --out DIR [OPTION...]\n"
+          "Input and output\n"
+          "  --surface UNIT.npy       m7 surface prediction of the box (uint8, z y x)\n"
+          "  --field DIR              a field folder instead of --surface\n"
+          "  --box z0:z1,y0:y1,x0:x1  where the array lies in the scan, in voxels\n"
+          "  --axis AXIS.json         the scan's umbilicus\n"
+          "  --out DIR                the unit's record, and its pieces unless --skip-emit\n"
+          "  --save-graph DIR         write the unit graph (surfels.bin) that unroll-stitch reads\n"
+          "  --skip-emit              write no pieces; unroll-stitch emits them\n"
+          "  --sample NAME --scan ID  names for the records\n"
+          "Scan\n"
+          "  --curl +1|-1             hand-set curl (default +1)\n"
+          "  --voxel UM               voxel size in micrometres (default 9.362)\n"
+          "  --stride N               surfel grid in voxels (default 8)\n"
+          "Sheet tracing\n"
+          "  --smin X                 lowest surface value on a crest (default 0.14)\n"
+          "  --curvmin X              lowest crest curvature (default 0.006)\n"
+          "  --bridge VOX             tangential gap-bridge reach in voxels (default 28)\n"
+          "  --patch-r X              largest patch radius in strides (default 4)\n"
+          "  --stitch VOX             first stitch reach (default 40)\n"
+          "  --consolidate VOX        second stitch reach (default 84)\n"
+          "  --min-nodes N            smallest piece in surfels (default 48)\n"
+          "Winding solve\n"
+          "  --anchor PATH            tie the unit to a saved unit graph, or to every overlapping "
+          "graph in a folder\n"
+          "  --anchor-weight W        weight per matched anchor surfel (default 20)\n"
+          "  --skip-cost X            relative cost of a ray step over a layer (default 0.35)\n"
+          "  --min-votes N            reweighted draws of 8 that a merge needs (default 6)\n"
+          "  --draw-jobs N            draws solved at once (default min(8, online CPU cores))\n"
+          "Pieces written without --skip-emit\n"
+          "  --fill-reach N  --fair N  --max-hole N  --arap N  --no-lock\n"
+          "CUDA builds\n"
+          "  --no-cuda  --no-cuda-crest  --no-cuda-flow   every stage, the crest or the min-cut on "
+          "the "
+          "CPU\n"
+          "Diagnostics\n"
+          "  --timings  --verbose\n",
         stderr);
     return 2;
 }
@@ -2799,7 +2687,7 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
     const char *sample = "unknown", *scan = "unknown";
     int64_t box[6] = {0, 0, 0, 0, 0, 0};
     int have_box = 0, curl = 1, stride = 8, min_nodes = 48, arap_rounds = 0, no_lock = 0;
-    int no_bar = 0, no_nrm = 0, no_pha = 0, no_aff = 0, skip_emit = 0;
+    int skip_emit = 0;
     int tile_z = 160, tile_yx = 480, tile_pad = 20, min_votes = 6, fill_reach = 5, fair_rounds = 20;
     int max_hole_cells = 3600, verbose = 0;
     double voxel_um = 9.362, s_min = 0.14, curv_min = 0.006, min_layer_gap = 2.2,
@@ -2864,14 +2752,6 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
             max_patch_mul = atof(argv[++i]);
         else if (!strcmp(argv[i], "--no-lock"))
             no_lock = 1;
-        else if (!strcmp(argv[i], "--no-bar"))
-            no_bar = 1;
-        else if (!strcmp(argv[i], "--no-nrm"))
-            no_nrm = 1;
-        else if (!strcmp(argv[i], "--no-pha"))
-            no_pha = 1;
-        else if (!strcmp(argv[i], "--no-aff"))
-            no_aff = 1;
         else if (!strcmp(argv[i], "--skip-emit"))
             skip_emit = 1;
         else if (!strcmp(argv[i], "--verbose"))
@@ -2923,8 +2803,7 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
         return 1;
     }
     char pathbuf[4096];
-    NpyArray surf_npy = {0}, bar_npy = {0}, nrm_npy = {0}, pha_npy = {0}, spc_npy = {0},
-             aff_npy = {0};
+    NpyArray surf_npy = {0};
     if (source) {
         surf_npy.ndim = 3;
         surf_npy.itemsize = 1;
@@ -2946,22 +2825,6 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
             return 1;
         }
     }
-    if (field_dir) {
-        snprintf(pathbuf, sizeof(pathbuf), "%s/barrier.npy", field_dir);
-        if (!no_bar)
-            map_npy(pathbuf, &bar_npy);
-        snprintf(pathbuf, sizeof(pathbuf), "%s/normals.npy", field_dir);
-        if (!no_nrm)
-            map_npy(pathbuf, &nrm_npy);
-        snprintf(pathbuf, sizeof(pathbuf), "%s/phase.npy", field_dir);
-        if (!no_pha)
-            map_npy(pathbuf, &pha_npy);
-        snprintf(pathbuf, sizeof(pathbuf), "%s/aff.npy", field_dir);
-        if (!no_aff)
-            map_npy(pathbuf, &aff_npy);
-        snprintf(pathbuf, sizeof(pathbuf), "%s/spacing.npy", field_dir);
-        map_npy(pathbuf, &spc_npy);
-    }
     if (surf_npy.ndim != 3 || surf_npy.itemsize != 1) {
         fprintf(stderr, "trace: expected 3D uint8 surface.npy\n");
         return 1;
@@ -2969,17 +2832,7 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
     int Z = (int)surf_npy.shape[0], Y = (int)surf_npy.shape[1], X = (int)surf_npy.shape[2];
     size_t vox = (size_t)Z * Y * X;
     const uint8_t *su8 = surf_npy.data;
-    const uint8_t *bu8 = bar_npy.data;
-    const int8_t *ni8 =
-        (nrm_npy.data && nrm_npy.ndim == 4 && nrm_npy.shape[0] == 3) ? nrm_npy.data : NULL;
-    const int8_t *pi8 =
-        (pha_npy.data && pha_npy.ndim == 4 && pha_npy.shape[0] == 2) ? pha_npy.data : NULL;
-    const uint8_t *au8 =
-        (aff_npy.data && aff_npy.ndim == 4 && aff_npy.shape[0] == 3) ? aff_npy.data : NULL;
-    const uint8_t *spu8 = spc_npy.data;
-    printf("trace v6: mapped %dx%dx%d (%.1fM vox) bar=%d nrm=%d pha=%d aff=%d spc=%d (%.2fs)\n", Z,
-        Y, X, vox / 1e6, bu8 != NULL, ni8 != NULL, pi8 != NULL, au8 != NULL, spu8 != NULL,
-        clock_sec() - t0);
+    printf("trace v6: mapped %dx%dx%d (%.1fM vox) (%.2fs)\n", Z, Y, X, vox / 1e6, clock_sec() - t0);
     fflush(stdout);
 
     int GZ = (Z + stride - 1) / stride, GY = (Y + stride - 1) / stride,
@@ -3010,7 +2863,7 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
     int cuda_crest = 0;
 #ifdef HX_TRACE_DEVICE
     double *cuda_centres = NULL;
-    if (cuda_crest_wanted && !bu8 && !ni8 && !pi8 && !spu8 && !hx_crest_backend()->open()) {
+    if (cuda_crest_wanted && !hx_crest_backend()->open()) {
         HxCrestConfig setup = {.Z = Z,
             .Y = Y,
             .X = X,
@@ -3032,8 +2885,8 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
         cuda_crest = cuda_centres && !hx_crest_backend()->begin(&setup, source != NULL);
     }
 #ifdef HX_TRACE_GRAPH
-    tile_edges = cuda_crest && graph_wanted && !au8 && tile_pad >= stride * 2 + 4 &&
-        tile_z % stride == 0 && tile_yx % stride == 0;
+    tile_edges = cuda_crest && graph_wanted && tile_pad >= stride * 2 + 4 && tile_z % stride == 0 &&
+        tile_yx % stride == 0;
     if (tile_edges) {
         tiles.base = malloc((size_t)ncells * sizeof(int));
         tiles.count = calloc((size_t)ncells, sizeof(int));
@@ -3167,7 +3020,7 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
                         size_t gbase = gz + (size_t)(py0 + y) * X + px0;
                         float *dst = s_raw + (size_t)z * tpl + (size_t)y * tX;
                         for (int x = 0; x < tX; x++)
-                            dst[x] = fused_score_at(su8, bu8, pi8, vox, gbase + x);
+                            dst[x] = surface_score_at(su8, gbase + x);
                     }
                 }
                 blur3d(s_raw, s_sm, tmp, tZ, tY, tX, 0.85f);
@@ -3176,89 +3029,46 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
                 float *tnx = malloc(tvox * sizeof(float));
                 float *tny = malloc(tvox * sizeof(float));
                 float *tnz = malloc(tvox * sizeof(float));
-                float *s_crest = s_sm;
-                float *s_crest_alloc = NULL;
-                if (ni8) {
-                    for (int z = 0; z < tZ; z++) {
-                        size_t gz = (size_t)(pz0 + z) * gpl;
-                        for (int y = 0; y < tY; y++) {
-                            size_t gbase = gz + (size_t)(py0 + y) * X + px0;
-                            size_t tbase = (size_t)z * tpl + (size_t)y * tX;
-                            for (int x = 0; x < tX; x++) {
-                                tnx[tbase + x] = ni8[gbase + x] * (1.0f / 127.0f);
-                                tny[tbase + x] = ni8[vox + gbase + x] * (1.0f / 127.0f);
-                                tnz[tbase + x] = ni8[2 * vox + gbase + x] * (1.0f / 127.0f);
-                            }
-                        }
-                    }
-                    blur3d(tnx, tnx, tmp, tZ, tY, tX, 2.0f);
-                    blur3d(tny, tny, tmp, tZ, tY, tX, 2.0f);
-                    blur3d(tnz, tnz, tmp, tZ, tY, tX, 2.0f);
-                    for (int z = 0; z < tZ; z++) {
-                        double cx, cy;
-                        hx_centre_at(axis, axis_count, (double)(box[0] + pz0 + z), &cx, &cy);
-                        for (int y = 0; y < tY; y++) {
-                            double ry = (double)(box[2] + py0 + y) - cy;
-                            size_t tbase = (size_t)z * tpl + (size_t)y * tX;
-                            for (int x = 0; x < tX; x++) {
-                                size_t i = tbase + x;
-                                float l =
-                                    sqrtf(tnx[i] * tnx[i] + tny[i] * tny[i] + tnz[i] * tnz[i]) +
-                                    1e-6f;
-                                tnx[i] /= l;
-                                tny[i] /= l;
-                                tnz[i] /= l;
-                                double rx = (double)(box[4] + px0 + x) - cx;
-                                if (tnx[i] * rx + tny[i] * ry < 0.0) {
-                                    tnx[i] = -tnx[i];
-                                    tny[i] = -tny[i];
-                                    tnz[i] = -tnz[i];
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    int hZ = (tZ + 1) / 2, hY = (tY + 1) / 2, hX = (tX + 1) / 2;
-                    size_t hvox = (size_t)hZ * hY * hX;
-                    s_crest_alloc = malloc(tvox * sizeof(float));
-                    s_crest = s_crest_alloc;
-                    HalfTensorCtx hctx = {.Z = tZ,
-                        .Y = tY,
-                        .X = tX,
-                        .hZ = hZ,
-                        .hY = hY,
-                        .hX = hX,
-                        .z0 = box[0] + pz0,
-                        .y0 = box[2] + py0,
-                        .x0 = box[4] + px0,
-                        .s_sm = s_sm,
-                        .hs = malloc(hvox * sizeof(float)),
-                        .hnx = malloc(hvox * sizeof(float)),
-                        .hny = malloc(hvox * sizeof(float)),
-                        .hnz = malloc(hvox * sizeof(float)),
-                        .nx = tnx,
-                        .ny = tny,
-                        .nz = tnz,
-                        .s_crest = s_crest,
-                        .axis = axis,
-                        .axis_count = axis_count};
-                    for (int k = 0; k < 6; k++)
-                        hctx.hj[k] = malloc(hvox * sizeof(float));
-                    float *htmp = malloc(hvox * sizeof(float));
-                    each_block((size_t)hZ, &hctx, half_tensor_accum_job);
-                    blur3d(hctx.hs, hctx.hs, htmp, hZ, hY, hX, 0.90f);
-                    for (int k = 0; k < 6; k++)
-                        blur3d(hctx.hj[k], hctx.hj[k], htmp, hZ, hY, hX, 2.5f);
-                    each_block((size_t)hZ, &hctx, half_tensor_eig_job);
-                    each_block((size_t)tZ, &hctx, half_tensor_upsample_job);
-                    free(htmp);
-                    for (int k = 0; k < 6; k++)
-                        free(hctx.hj[k]);
-                    free(hctx.hs);
-                    free(hctx.hnx);
-                    free(hctx.hny);
-                    free(hctx.hnz);
-                }
+                int hZ = (tZ + 1) / 2, hY = (tY + 1) / 2, hX = (tX + 1) / 2;
+                size_t hvox = (size_t)hZ * hY * hX;
+                float *s_crest_alloc = malloc(tvox * sizeof(float));
+                float *s_crest = s_crest_alloc;
+                HalfTensorCtx hctx = {.Z = tZ,
+                    .Y = tY,
+                    .X = tX,
+                    .hZ = hZ,
+                    .hY = hY,
+                    .hX = hX,
+                    .z0 = box[0] + pz0,
+                    .y0 = box[2] + py0,
+                    .x0 = box[4] + px0,
+                    .s_sm = s_sm,
+                    .hs = malloc(hvox * sizeof(float)),
+                    .hnx = malloc(hvox * sizeof(float)),
+                    .hny = malloc(hvox * sizeof(float)),
+                    .hnz = malloc(hvox * sizeof(float)),
+                    .nx = tnx,
+                    .ny = tny,
+                    .nz = tnz,
+                    .s_crest = s_crest,
+                    .axis = axis,
+                    .axis_count = axis_count};
+                for (int k = 0; k < 6; k++)
+                    hctx.hj[k] = malloc(hvox * sizeof(float));
+                float *htmp = malloc(hvox * sizeof(float));
+                each_block((size_t)hZ, &hctx, half_tensor_accum_job);
+                blur3d(hctx.hs, hctx.hs, htmp, hZ, hY, hX, 0.90f);
+                for (int k = 0; k < 6; k++)
+                    blur3d(hctx.hj[k], hctx.hj[k], htmp, hZ, hY, hX, 2.5f);
+                each_block((size_t)hZ, &hctx, half_tensor_eig_job);
+                each_block((size_t)tZ, &hctx, half_tensor_upsample_job);
+                free(htmp);
+                for (int k = 0; k < 6; k++)
+                    free(hctx.hj[k]);
+                free(hctx.hs);
+                free(hctx.hnx);
+                free(hctx.hny);
+                free(hctx.hnz);
                 free(tmp);
 
                 int cz0 = za - pz0, cz1 = zb - pz0;
@@ -3285,9 +3095,6 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
                     .nx = tnx,
                     .ny = tny,
                     .nz = tnz,
-                    .barrier = bu8,
-                    .spacing = spu8,
-                    .phase = pi8,
                     .s_min = (float)s_min,
                     .curv_min = (float)curv_min,
                     .per_z = per_z};
@@ -3480,10 +3287,6 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
     DirectEdgeJob dej = {.surfels = surfels,
         .cell_first = cell_first,
         .su8 = su8,
-        .bu8 = bu8,
-        .au8 = au8,
-        .pi8 = pi8,
-        .vox = vox,
         .X = X,
         .Y = Y,
         .Z = Z,
@@ -3531,9 +3334,6 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
         .adj_to = adj_to,
         .adj_eid = adj_eid,
         .cell_first = cell_first,
-        .bu8 = bu8,
-        .pi8 = pi8,
-        .ni8 = ni8,
         .vox = vox,
         .nsurf = nsurf,
         .nedges = nedges,
@@ -3709,21 +3509,16 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
     int64_t ray_pairs = 0;
     for (int64_t a = 0; a < rcnt;) {
         int64_t b = a;
-        double dsum = 0, psum = 0;
+        double dsum = 0;
         while (b < rcnt && rays[b].lower == rays[a].lower && rays[b].upper == rays[a].upper) {
             dsum += rays[b].dist;
-            psum += rays[b].dw_phase;
             b++;
         }
         int64_t cnt = b - a;
         if (cnt >= 2) {
             int32_t pa = rays[a].lower, pb = rays[a].upper;
             double dmean = dsum / cnt;
-            double pmean = psum / cnt;
-            int32_t k_step = 1;
-            if (pi8 && pmean > 1.55)
-                k_step = (int32_t)lrint(fmin(4.0, pmean));
-            int32_t off = curl * seam_turns(patch_theta[pa], patch_theta[pb]) + k_step;
+            int32_t off = curl * seam_turns(patch_theta[pa], patch_theta[pb]) + 1;
             double w_down = 4.5 * (double)cnt;
             double skip_ratio = dmean > 1.65 * med_gap ? 0.12 : g_skip_cost;
             double w_up = skip_ratio * w_down;
@@ -4348,8 +4143,6 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
         .verbose = verbose,
         .voxel_um = voxel_um,
         .su8 = su8,
-        .bu8 = bu8,
-        .pi8 = pi8,
         .axis = axis,
         .axis_count = axis_count,
         .surfels = surfels,
@@ -4443,11 +4236,6 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
     free(snodes);
     free(surfels);
     unmap_npy(&surf_npy);
-    unmap_npy(&bar_npy);
-    unmap_npy(&nrm_npy);
-    unmap_npy(&pha_npy);
-    unmap_npy(&aff_npy);
-    unmap_npy(&spc_npy);
     free(axis);
     return 0;
 }

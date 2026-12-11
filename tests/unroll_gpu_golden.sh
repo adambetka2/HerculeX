@@ -25,3 +25,4 @@ with tempfile.TemporaryDirectory() as tmp:
         assert count > 0 and actual["energy"] >= 0
     print(f"{len(cells)} occupied cells, {pieces} pieces, winding energy {metrics['energy']}")
 PYTHON
+STITCH_GPU=1 sh tests/unroll_stitch_golden.sh

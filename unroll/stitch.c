@@ -540,7 +540,7 @@ typedef struct {
     int32_t *p_wcomp;
     double *p_wsum;
     double *p_tsum;
-    double *p_x0, *p_x1, *p_y0, *p_y1, *p_z0, *p_z1;
+    uint64_t *p_ztbins;
 } UnitData;
 
 typedef struct {
@@ -728,17 +728,10 @@ static int load_unit(UnitData *u) {
     u->p_wcomp = calloc((size_t)(u->npieces ? u->npieces : 1), sizeof(int32_t));
     u->p_wsum = calloc((size_t)(u->npieces ? u->npieces : 1), sizeof(double));
     u->p_tsum = calloc((size_t)(u->npieces ? u->npieces : 1), sizeof(double));
-    u->p_x0 = malloc((size_t)(u->npieces ? u->npieces : 1) * sizeof(double));
-    u->p_x1 = malloc((size_t)(u->npieces ? u->npieces : 1) * sizeof(double));
-    u->p_y0 = malloc((size_t)(u->npieces ? u->npieces : 1) * sizeof(double));
-    u->p_y1 = malloc((size_t)(u->npieces ? u->npieces : 1) * sizeof(double));
-    u->p_z0 = malloc((size_t)(u->npieces ? u->npieces : 1) * sizeof(double));
-    u->p_z1 = malloc((size_t)(u->npieces ? u->npieces : 1) * sizeof(double));
-    for (int32_t p = 0; p < u->npieces; p++) {
-        u->p_x0[p] = u->p_y0[p] = u->p_z0[p] = 1e18;
-        u->p_x1[p] = u->p_y1[p] = u->p_z1[p] = -1e18;
+    u->p_ztbins = calloc((size_t)(u->npieces ? u->npieces : 1), sizeof(uint64_t));
+    for (int32_t p = 0; p < u->npieces; p++)
         u->p_wcomp[p] = -1;
-    }
+    double z_span = fmax(1.0, u->z_hi - u->z_lo);
     for (int64_t i = 0; i < u->nsurf; i++) {
         int32_t p = u->piece[i];
         if (p < 0 || p >= u->npieces)
@@ -749,18 +742,17 @@ static int load_unit(UnitData *u) {
         u->p_tsum[p] += sf->theta;
         if (u->p_wcomp[p] < 0)
             u->p_wcomp[p] = sf->patch;
-        if (sf->x < u->p_x0[p])
-            u->p_x0[p] = sf->x;
-        if (sf->x > u->p_x1[p])
-            u->p_x1[p] = sf->x;
-        if (sf->y < u->p_y0[p])
-            u->p_y0[p] = sf->y;
-        if (sf->y > u->p_y1[p])
-            u->p_y1[p] = sf->y;
-        if (sf->z < u->p_z0[p])
-            u->p_z0[p] = sf->z;
-        if (sf->z > u->p_z1[p])
-            u->p_z1[p] = sf->z;
+        int zb = (int)floor((sf->z - u->z_lo) / z_span * 4.0);
+        if (zb < 0)
+            zb = 0;
+        else if (zb > 3)
+            zb = 3;
+        int tb = (int)floor((sf->theta + M_PI) / (2.0 * M_PI) * 16.0);
+        if (tb < 0)
+            tb = 0;
+        else if (tb > 15)
+            tb = 15;
+        u->p_ztbins[p] |= UINT64_C(1) << (zb * 16 + tb);
     }
     if (!g_keep_units) {
         free(u->surfels);
@@ -941,7 +933,7 @@ typedef struct {
 } NbrVote;
 
 static int g_nbr_trust = 0;
-static int g_bridge = 3;
+static int g_bridge = 5;
 static const int32_t *g_comp_of;
 
 static int nbr_vote_cmp(const void *p1, const void *p2) {
@@ -1205,7 +1197,9 @@ typedef struct {
 
 static int piece_grid(const GlobalEmitCtx *ec, const Surfel *pts, const int32_t *members,
     int32_t keep_n, const float *pu, const float *pv, const double *sphi, int units_spanned,
-    int depth, PieceGrid *pg) {
+    int depth, PieceGrid *pg, uint8_t **clean_out) {
+    if (clean_out)
+        *clean_out = NULL;
     int stride = ec->stride;
     double umin = DBL_MAX, umax = -DBL_MAX, vmin = DBL_MAX, vmax = -DBL_MAX;
     for (int32_t i = 0; i < keep_n; i++) {
@@ -1255,6 +1249,22 @@ static int piece_grid(const GlobalEmitCtx *ec, const Surfel *pts, const int32_t 
         fold_share = occ > 0 ? 1.0 - (double)lock_cnt / (double)occ : 1.0;
     }
     if (too_big || occ <= 0 || fold_share > 0.30 || lock_cnt < ec->min_nodes / 2) {
+        if (clean_out && !too_big && occ > 0 && fold_share > 0.30) {
+            uint8_t *cm = malloc((size_t)keep_n);
+            if (cm) {
+                int32_t clean_cnt = 0;
+                for (int32_t i = 0; i < keep_n; i++) {
+                    int64_t c = flat_cell[i];
+                    uint8_t ok = c >= 0 && (size_t)c < gsize && locked[c];
+                    cm[i] = ok;
+                    clean_cnt += ok;
+                }
+                if (clean_cnt >= ec->min_nodes && clean_cnt * 4 >= keep_n && clean_cnt < keep_n)
+                    *clean_out = cm;
+                else
+                    free(cm);
+            }
+        }
         free(xyz);
         free(nrm);
         free(du);
@@ -1873,21 +1883,12 @@ static void each_component(int32_t min_nodes, const int32_t *members, int32_t cn
     free(ceb);
 }
 
-static void each_half(int32_t min_nodes, const double *sphi, const int32_t *members, int32_t keep_n,
-    const int32_t *ea, const int32_t *eb, int64_t ke, PartFn part, void *ctx) {
-    double *tmp = malloc((size_t)keep_n * sizeof(double));
-    memcpy(tmp, sphi, (size_t)keep_n * sizeof(double));
-    qsort(tmp, (size_t)keep_n, sizeof(double), double_cmp);
-    double cut = tmp[keep_n / 2];
-    double span = tmp[keep_n - 1] - tmp[0];
-    free(tmp);
+static void split_sides(int32_t min_nodes, const uint8_t *lo_side, const int32_t *members,
+    int32_t keep_n, const int32_t *ea, const int32_t *eb, int64_t ke, PartFn part, void *ctx) {
     int32_t *half = malloc((size_t)keep_n * sizeof(int32_t));
     int32_t *hloc = malloc((size_t)keep_n * sizeof(int32_t));
-    uint8_t *lo_side = malloc((size_t)keep_n);
     int32_t *hea = malloc((size_t)(ke ? ke : 1) * sizeof(int32_t));
     int32_t *heb = malloc((size_t)(ke ? ke : 1) * sizeof(int32_t));
-    for (int32_t i = 0; i < keep_n; i++)
-        lo_side[i] = span > 1e-6 ? sphi[i] < cut : (i < keep_n / 2);
     for (int side = 0; side < 2; side++) {
         int32_t hn = 0;
         for (int32_t i = 0; i < keep_n; i++) {
@@ -1910,9 +1911,28 @@ static void each_half(int32_t min_nodes, const double *sphi, const int32_t *memb
     }
     free(hea);
     free(heb);
-    free(lo_side);
     free(hloc);
     free(half);
+}
+
+static void each_split(int32_t min_nodes, const double *sphi, const uint8_t *clean,
+    const int32_t *members, int32_t keep_n, const int32_t *ea, const int32_t *eb, int64_t ke,
+    PartFn part, void *ctx) {
+    if (clean) {
+        split_sides(min_nodes, clean, members, keep_n, ea, eb, ke, part, ctx);
+        return;
+    }
+    double *tmp = malloc((size_t)keep_n * sizeof(double));
+    memcpy(tmp, sphi, (size_t)keep_n * sizeof(double));
+    qsort(tmp, (size_t)keep_n, sizeof(double), double_cmp);
+    double cut = tmp[keep_n / 2];
+    double span = tmp[keep_n - 1] - tmp[0];
+    free(tmp);
+    uint8_t *lo_side = malloc((size_t)keep_n);
+    for (int32_t i = 0; i < keep_n; i++)
+        lo_side[i] = span > 1e-6 ? sphi[i] < cut : (i < keep_n / 2);
+    split_sides(min_nodes, lo_side, members, keep_n, ea, eb, ke, part, ctx);
+    free(lo_side);
 }
 
 typedef struct {
@@ -1967,15 +1987,18 @@ static void emit_part(void *ctx, const int32_t *members, int32_t keep_n, int32_t
 
     since = tick();
     PieceGrid pg;
-    int made = piece_grid(ec, pts, members, keep_n, pu, pv, sphi, call->units_spanned, depth, &pg);
+    uint8_t *clean_split = NULL;
+    int made = piece_grid(
+        ec, pts, members, keep_n, pu, pv, sphi, call->units_spanned, depth, &pg, &clean_split);
     lap(T_GRIDS, since);
     free(pu);
     free(pv);
     if (!made) {
-        if (depth < ec->split_depth && keep_n >= 2 * ec->min_nodes) {
+        if (depth < ec->split_depth && (clean_split || keep_n >= 2 * ec->min_nodes)) {
             PartCall next = *call;
             next.depth = depth + 1;
-            each_half(ec->min_nodes, sphi, members, keep_n, ea, eb, ke, emit_part, &next);
+            each_split(
+                ec->min_nodes, sphi, clean_split, members, keep_n, ea, eb, ke, emit_part, &next);
             pthread_mutex_lock(&ec->mu);
             ec->fold_splits++;
             pthread_mutex_unlock(&ec->mu);
@@ -1984,6 +2007,7 @@ static void emit_part(void *ctx, const int32_t *members, int32_t keep_n, int32_t
             ec->fold_dropped++;
             pthread_mutex_unlock(&ec->mu);
         }
+        free(clean_split);
         free(sphi);
         return;
     }
@@ -2146,6 +2170,7 @@ typedef struct {
     int32_t sheet, count, depth, state, id;
     int32_t *path, *members;
     double *sphi;
+    uint8_t *clean_split;
     int64_t slot;
     PieceGrid grid;
     json_object *meta;
@@ -2225,6 +2250,7 @@ static CudaPiece *piece_new(const Surfel *pts, int curl, int32_t sheet, const in
 static void piece_drop(CudaPiece *p) {
     if (p->state == PIECE_MADE)
         piece_free(&p->grid);
+    free(p->clean_split);
     free(p->path);
     free(p->members);
     free(p->sphi);
@@ -2344,7 +2370,7 @@ static void cuda_finish(void *ctx, size_t k) {
     const float *pu = b->u + p->slot, *pv = b->v + p->slot;
     check_flat(pts, p->members, p->count, pu, pv);
     int made = piece_grid(b->ec, pts, p->members, p->count, pu, pv, p->sphi, b->spanned[p->sheet],
-        p->depth, &p->grid);
+        p->depth, &p->grid, &p->clean_split);
     p->state = made ? PIECE_MADE : PIECE_FOLDED;
 }
 
@@ -2399,7 +2425,8 @@ static void cuda_split(void *ctx, size_t k) {
     int32_t *ea = NULL, *eb = NULL;
     int64_t ke = piece_edges(b, p, b->row_at[k], &ea, &eb);
     SplitCall call = {b, p, &b->made[k]};
-    each_half(b->ec->min_nodes, p->sphi, p->members, p->count, ea, eb, ke, cuda_part, &call);
+    each_split(b->ec->min_nodes, p->sphi, p->clean_split, p->members, p->count, ea, eb, ke,
+        cuda_part, &call);
     free(ea);
     free(eb);
 }
@@ -2514,7 +2541,7 @@ static int cuda_round(
         list_add(all, p);
         if (p->state != PIECE_FOLDED)
             continue;
-        if (p->depth < ec->split_depth && p->count >= 2 * ec->min_nodes)
+        if (p->depth < ec->split_depth && (p->clean_split || p->count >= 2 * ec->min_nodes))
             list_add(&split, p);
         else
             (*drops)++;
@@ -2767,8 +2794,7 @@ static int usage(void) {
           "Pieces\n"
           "  --phi-gate RAD            join surfels only within this spiral-angle difference "
           "(default 1.0)\n"
-          "  --bridge N                reach across sheet gaps in grid cells (default 3; 6 gives "
-          "larger pieces)\n"
+          "  --bridge N                reach across sheet gaps in grid cells (default 5)\n"
           "  --split-depth N           times a folded part may be halved by angle (default 3)\n"
           "  --min-nodes N             smallest piece in surfels (default 400)\n"
           "  --fair N  --max-hole N    flattening rounds (default 20) and largest filled hole in "
@@ -3333,21 +3359,12 @@ int main(int argc, char **argv) {
     }
     int64_t seam_consistent = 0, seam_merged = 0;
     double seam_dist_sum = 0.0;
-    double *sh_z0 = malloc((size_t)total_gids * sizeof(double));
-    double *sh_z1 = malloc((size_t)total_gids * sizeof(double));
-    double *sh_x0 = malloc((size_t)total_gids * sizeof(double));
-    double *sh_x1 = malloc((size_t)total_gids * sizeof(double));
-    double *sh_y0 = malloc((size_t)total_gids * sizeof(double));
-    double *sh_y1 = malloc((size_t)total_gids * sizeof(double));
+    uint64_t *sh_bins =
+        calloc((size_t)(total_gids ? total_gids : 1) * (size_t)nunits, sizeof(uint64_t));
     for (int k = 0; k < nunits; k++) {
         for (int32_t p = 0; p < units[k].npieces; p++) {
             int32_t g = units[k].gid_base + p;
-            sh_x0[g] = units[k].p_x0[p];
-            sh_x1[g] = units[k].p_x1[p];
-            sh_y0[g] = units[k].p_y0[p];
-            sh_y1[g] = units[k].p_y1[p];
-            sh_z0[g] = units[k].p_z0[p];
-            sh_z1[g] = units[k].p_z1[p];
+            sh_bins[(size_t)g * nunits + k] = units[k].p_ztbins[p];
         }
     }
     for (int64_t i = 0; i < scnt; i++) {
@@ -3359,38 +3376,30 @@ int main(int argc, char **argv) {
         int32_t ra = uf_find(guf, a), rb = uf_find(guf, b);
         if (ra == rb)
             continue;
-        if (unit_mask[ra] & unit_mask[rb]) {
+        uint64_t shared = unit_mask[ra] & unit_mask[rb];
+        if (shared) {
             if (spairs[i].count < 40)
                 continue;
-            double ox = fmin(sh_x1[ra], sh_x1[rb]) - fmax(sh_x0[ra], sh_x0[rb]);
-            double oy = fmin(sh_y1[ra], sh_y1[rb]) - fmax(sh_y0[ra], sh_y0[rb]);
-            double minx = fmin(sh_x1[ra] - sh_x0[ra], sh_x1[rb] - sh_x0[rb]);
-            double miny = fmin(sh_y1[ra] - sh_y0[ra], sh_y1[rb] - sh_y0[rb]);
-            if (ox > 0.35 * minx && oy > 0.35 * miny)
+            int ov_bits = 0, min_bits = 0;
+            for (int k = 0; k < nunits; k++) {
+                if (!(shared & (UINT64_C(1) << k)))
+                    continue;
+                uint64_t ba = sh_bins[(size_t)ra * nunits + k];
+                uint64_t bb = sh_bins[(size_t)rb * nunits + k];
+                int ca = __builtin_popcountll(ba), cb = __builtin_popcountll(bb);
+                ov_bits += __builtin_popcountll(ba & bb);
+                min_bits += ca < cb ? ca : cb;
+            }
+            if (min_bits > 0 && ov_bits * 100 > 35 * min_bits)
                 continue;
         }
         guf[rb] = ra;
         unit_mask[ra] |= unit_mask[rb];
-        if (sh_x0[rb] < sh_x0[ra])
-            sh_x0[ra] = sh_x0[rb];
-        if (sh_x1[rb] > sh_x1[ra])
-            sh_x1[ra] = sh_x1[rb];
-        if (sh_y0[rb] < sh_y0[ra])
-            sh_y0[ra] = sh_y0[rb];
-        if (sh_y1[rb] > sh_y1[ra])
-            sh_y1[ra] = sh_y1[rb];
-        if (sh_z0[rb] < sh_z0[ra])
-            sh_z0[ra] = sh_z0[rb];
-        if (sh_z1[rb] > sh_z1[ra])
-            sh_z1[ra] = sh_z1[rb];
+        for (int k = 0; k < nunits; k++)
+            sh_bins[(size_t)ra * nunits + k] |= sh_bins[(size_t)rb * nunits + k];
         seam_merged++;
     }
-    free(sh_x0);
-    free(sh_x1);
-    free(sh_y0);
-    free(sh_y1);
-    free(sh_z0);
-    free(sh_z1);
+    free(sh_bins);
     printf("stitch: exact sync %d global pieces | %lld/%lld (%.1f%%) winding-consistent seams, "
            "%lld multi-unit merges, mean_dist=%.2f vox (%.2fs)\n",
         total_gids, (long long)seam_consistent, (long long)scnt,
@@ -3662,12 +3671,7 @@ int main(int argc, char **argv) {
         free(units[k].p_wcomp);
         free(units[k].p_wsum);
         free(units[k].p_tsum);
-        free(units[k].p_x0);
-        free(units[k].p_x1);
-        free(units[k].p_y0);
-        free(units[k].p_y1);
-        free(units[k].p_z0);
-        free(units[k].p_z1);
+        free(units[k].p_ztbins);
     }
     return 0;
 }

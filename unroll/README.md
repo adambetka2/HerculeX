@@ -69,7 +69,7 @@ Run a slab stage with `./run.sh unroll --mode m7 SCROLL SCAN STAGE [ARGS]`. The 
 | `page` | Compose tiles, publish viewer page, add start-page card. | `RUNS/root/website/`, `RUNS/faces/` | 5 min |
 | `all` / `queue` | Run or queue all stages (`--from STAGE`, `--rotate180`). | `WORK` and `RUNS` | — |
 
-`unroll-trace`, `unroll-stitch`, and `unroll-layout` rebuild when their sources change. `unroll-trace --field DIR` accepts external model predictions (`surface.npy`, plus optional `barrier.npy`, `normals.npy`, `phase.npy`, `aff.npy`, `spacing.npy`). GPU flattening, texture interpolation, and changes to inference precision or tile placement have quantitative comparison tests. [Apple and CUDA backends](GPU_PIPELINE.md)
+`unroll-trace`, `unroll-stitch`, and `unroll-layout` rebuild when their sources change. `unroll-trace --field DIR` accepts external `surface.npy` predictions. GPU flattening, texture interpolation, and changes to inference precision or tile placement have quantitative comparison tests. [Apple and CUDA backends](GPU_PIPELINE.md)
 
 ## Settings
 

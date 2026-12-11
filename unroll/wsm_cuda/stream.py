@@ -278,7 +278,7 @@ def build_tile_graph(pos, nrm, theta, emb, phase, core, curl):
         dp = pos[v] - pos[u]
         nmid = 0.5 * (nrm[u] + nrm[v])
         dn = np.abs((dp * nmid).sum(axis=1))
-        ok = (cos_e >= 0.55) & (dphi <= 0.35) & (ndot >= 0.65) & (dn <= 4.5)
+        ok = (cos_e >= 0.55) & (dphi <= 0.35) & (ndot >= 0.55) & (dn <= 4.5)
         if ok.any():
             direct_u = u[ok].astype(np.int32)
             direct_v = v[ok].astype(np.int32)
@@ -466,7 +466,7 @@ def match_overlap(a, b, patch_theta, curl):
     ndot = (a["nrm"][ia] * b["nrm"][ib]).sum(axis=1)
     dp = b["pos"][ib] - a["pos"][ia]
     dn = np.abs((dp * a["nrm"][ia]).sum(axis=1))
-    keep = (ndot >= 0.85) & (dn <= 2.0)
+    keep = (ndot >= 0.72) & (dn <= 2.5)
     if not keep.any():
         return []
     ia, ib = ia[keep], ib[keep]
@@ -606,7 +606,7 @@ def trace_unit_tiles(
     scan,
     voxel_um,
     min_nodes=200,
-    min_votes=6,
+    min_votes=5,
     use_cuda_flow=True,
     band_thr=0.22,
 ):

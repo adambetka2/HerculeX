@@ -36,7 +36,7 @@ static inline int cell_at(constant Box &b, int cz, int cy, int cx) {
 
 static inline bool seam_near(Spot sa, Spot sb, float normal_reach, thread float &dist) {
     float ca = sa.nx * sb.nx + sa.ny * sb.ny + sa.nz * sb.nz;
-    if (ca < 0.88f)
+    if (ca < 0.75f)
         return false;
     float vx = sb.x - sa.x, vy = sb.y - sa.y, vz = sb.z - sa.z;
     float d = sqrt(vx * vx + vy * vy + vz * vz);
@@ -49,9 +49,9 @@ static inline bool seam_near(Spot sa, Spot sb, float normal_reach, thread float 
 
 static inline bool edge_near(Spot su, Spot sv, int stride) {
     float max_dt = 2.05f * stride;
-    float max_dn = fmin(2.8f, 0.40f * stride);
+    float max_dn = fmin(3.6f, 0.45f * stride);
     float ca = su.nx * sv.nx + su.ny * sv.ny + su.nz * sv.nz;
-    if (ca < 0.82f)
+    if (ca < 0.65f)
         return false;
     float vx = sv.x - su.x, vy = sv.y - su.y, vz = sv.z - su.z;
     float nax = su.nx + sv.nx, nay = su.ny + sv.ny, naz = su.nz + sv.nz;
@@ -64,14 +64,14 @@ static inline bool edge_near(Spot su, Spot sv, int stride) {
     float dt = sqrt(fmax(0.0f, d2 - dn * dn));
     if (dt > max_dt || dt < 0.12f * stride)
         return false;
-    if (dn > max_dn || dn > 0.30f * dt + 0.8f)
+    if (dn > max_dn || dn > 0.45f * dt + 1.0f)
         return false;
     return true;
 }
 
 static inline bool bridge_near(Spot su, Spot sv, int stride, int reach) {
     float ca = su.nx * sv.nx + su.ny * sv.ny + su.nz * sv.nz;
-    if (ca < 0.86f)
+    if (ca < 0.72f)
         return false;
     float vx = sv.x - su.x, vy = sv.y - su.y, vz = sv.z - su.z;
     float nax = su.nx + sv.nx, nay = su.ny + sv.ny, naz = su.nz + sv.nz;
@@ -81,7 +81,7 @@ static inline bool bridge_near(Spot su, Spot sv, int stride, int reach) {
     naz /= nl;
     float dn = fabs(vx * nax + vy * nay + vz * naz);
     float d3 = sqrt(vx * vx + vy * vy + vz * vz);
-    if (d3 > ((float)reach + 0.5f) * stride || dn > 2.8f)
+    if (d3 > ((float)reach + 0.5f) * stride || dn > 3.5f)
         return false;
     return true;
 }
