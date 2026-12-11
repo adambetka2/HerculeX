@@ -26,40 +26,53 @@ from atlas_plan import positions
 from plan import ct_scroll_mask
 from stream import SURFEL_DTYPE, TILE, STEP, trace_unit_tiles
 from trace_stream import graph_size_ok
-from wsm_model import AtlasWindingModel, load_wsm
-from wsm_weights import export_checkpoint, load_safetensors
+from wsm_model import AtlasSurfaceModel, canonical_frame_torch, load_wsm
+from wsm_weights import export_checkpoint, has_mesh_weights, load_safetensors, save_safetensors
 
 with tempfile.TemporaryDirectory() as td:
     tmp = Path(td)
 
-    base = AtlasWindingModel().state_dict()
-    model_sd = {f"winding.{k}": v.clone() for k, v in base.items()}
+    base = AtlasSurfaceModel().state_dict()
+    model_sd = {k: v.clone() for k, v in base.items()}
     model_sd["winding.atlas.backbone.down_projection.stem.convs.0.all_modules.0.weight"] = torch.zeros(1)
     model_sd["winding.atlas.backbone.mask_token"] = torch.zeros(1, 1, 480)
-    model_sd["surface.decoder.weight"] = torch.ones(4, 4)
-    ema_sd = {"_orig_mod.module.winding.atlas.decoder.band.bias": torch.tensor([0.75])}
+    ema_sd = {
+        "_orig_mod.module.winding.atlas.decoder.band.bias": torch.tensor([0.75]),
+        "_orig_mod.coarse_delta.bias": torch.tensor([0.1, -0.2, 0.3]),
+    }
     raw_pt = tmp / "fake_wsm.pt"
     torch.save({"model": model_sd, "ema": ema_sd, "opt": {"step": 1}}, raw_pt)
     st_path = tmp / "wsm-v4.safetensors"
     export_checkpoint(raw_pt, st_path, verify_sha=False)
+    assert has_mesh_weights(st_path)
     loaded = load_safetensors(st_path)
-    assert "surface.decoder.weight" not in loaded
-    assert "atlas.backbone.mask_token" not in loaded
+    assert "uv_query" in loaded and "blocks.0.self_qkv.weight" in loaded
+    assert "winding.atlas.backbone.mask_token" not in loaded
     assert not any(".all_modules." in k for k in loaded)
-    assert abs(float(loaded["atlas.decoder.band.bias"].item()) - 0.75) < 1e-6
-    assert loaded["atlas.decoder.band.weight"].dtype == torch.bfloat16
-    assert loaded["atlas.backbone.blocks.0.rope_embed.radii"].dtype == torch.float32
+    assert abs(float(loaded["winding.atlas.decoder.band.bias"].item()) - 0.75) < 1e-6
+    assert torch.allclose(loaded["coarse_delta.bias"], torch.tensor([0.1, -0.2, 0.3]), atol=1e-6)
+    assert loaded["winding.atlas.decoder.band.weight"].dtype == torch.bfloat16
+    assert loaded["blocks.0.self_qkv.weight"].dtype == torch.bfloat16
+    assert loaded["coarse_delta.weight"].dtype == torch.float32
+    assert loaded["uv_query"].dtype == torch.float32
+    assert loaded["winding.atlas.backbone.blocks.0.rope_embed.radii"].dtype == torch.float32
+    stale_path = tmp / "stale.safetensors"
+    save_safetensors({k: v for k, v in loaded.items() if k.startswith("winding.")}, stale_path)
+    assert not has_mesh_weights(stale_path)
     m = load_wsm(st_path, device="cpu", fetch=False)
     with torch.inference_mode():
-        b, n, e, p = m(torch.randint(0, 255, (1, 16, 16, 16), dtype=torch.uint8))
-    assert tuple(b.shape) == (1, 16, 16, 16)
-    assert tuple(n.shape) == (1, 3, 16, 16, 16)
-    assert tuple(e.shape) == (1, 32, 16, 16, 16)
-    assert tuple(p.shape) == (1, 16, 16, 16)
-    assert torch.isfinite(b).all() and torch.isfinite(n).all() and torch.isfinite(e).all() and torch.isfinite(p).all()
-    assert float(b.min()) >= 0.0 and float(b.max()) <= 1.0
-    assert abs(float(n.norm(dim=1).mean()) - 1.0) < 1e-3
-    assert abs(float(e.norm(dim=1).mean()) - 1.0) < 1e-3
+        enc = m.encode_cube(torch.randint(0, 255, (1, 16, 16, 16), dtype=torch.uint8))
+        assert tuple(enc["band_p"].shape) == (1, 1, 16, 16, 16)
+        assert tuple(enc["normal_zyx"].shape) == (1, 3, 16, 16, 16)
+        assert tuple(enc["embedding"].shape) == (1, 32, 16, 16, 16)
+        assert tuple(enc["phase"].shape) == (1, 1, 16, 16, 16)
+        cube_idx = torch.zeros(2, dtype=torch.long)
+        anchor = torch.tensor([[8.0, 6.0, 8.0], [8.0, 10.0, 8.0]])
+        frame = canonical_frame_torch(torch.tensor([[0.0, 1.0, 0.0], [0.0, 1.0, 0.0]]))
+        dec = m.decode_windings(enc, cube_idx, anchor, frame)
+        assert tuple(dec["pts_33"].shape) == (2, 49, 49, 3)
+        assert tuple(dec["valid_33"].shape) == (2, 49, 49)
+        assert torch.isfinite(dec["pts_33"]).all() and torch.isfinite(dec["valid_33"]).all()
 
     zpad = np.zeros((8, 32, 32), dtype=np.uint8)
     zpad[:, 8:24, 8:24] = 180
@@ -87,47 +100,64 @@ with tempfile.TemporaryDirectory() as td:
     def synth_tile(tile_box, tile_idx):
         (z0, z1), (y0, y1), (x0, x1) = tile_box
         Tz, Ty, Tx = z1 - z0, y1 - y0, x1 - x0
-        zz = np.arange(z0, z1, dtype=np.float32)[:, None, None]
-        yy = np.arange(y0, y1, dtype=np.float32)[None, :, None]
-        xx = np.arange(x0, x1, dtype=np.float32)[None, None, :]
-        dx = xx - 112.0
-        dy = yy - 112.0
-        r = np.sqrt(dx * dx + dy * dy)
-        rn = np.maximum(r, 1e-4)
-        ang = np.arctan2(dy, dx)
         q, _ = np.linalg.qr(rng.standard_normal((32, 32)))
         q = q.astype(np.float32)
         flip_s = -1.0 if (tile_idx % 2 == 1) else 1.0
         ph_off = float(rng.uniform(-3.0, 3.0))
 
-        band = np.zeros((Tz, Ty, Tx), dtype=np.float32)
-        emb = np.zeros((32, Tz, Ty, Tx), dtype=np.float32)
-        phase = np.full((Tz, Ty, Tx), ph_off, dtype=np.float32)
-        best_d = np.full((Tz, Ty, Tx), 1e9, dtype=np.float32)
+        G = 49
+        pts_list = []
+        val_list = []
+        phi_list = []
+        emb_list = []
+        nrm_list = []
+        z_lin = np.linspace(0.0, float(Tz - 1), G, dtype=np.float32)
+        a_lin = np.linspace(-math.pi, math.pi, G, dtype=np.float32)
+        zz, aa = np.meshgrid(z_lin, a_lin, indexing="ij")
         for wi, rad in enumerate(radii):
-            d = np.abs(r - rad)
-            val = np.exp(-0.5 * (d / 1.1) ** 2).astype(np.float32)
-            open_cut = np.abs(ang) < 0.45
-            val = np.where(open_cut, 0.0, val)
+            gx = 112.0 + rad * np.cos(aa)
+            gy = 112.0 + rad * np.sin(aa)
+            gz = z0 + zz
+            lx = gx - x0
+            ly = gy - y0
+            lz = zz
+            open_cut = np.abs(aa) < 0.45
+            valid = (
+                (~open_cut)
+                & (lx >= -2.0)
+                & (lx <= Tx + 1.0)
+                & (ly >= -2.0)
+                & (ly <= Ty + 1.0)
+            )
             if wi == 1:
-                gap = (ang > 1.2) & (ang < 1.5) & (zz >= 40) & (zz <= 80)
-                val = np.where(gap, 0.0, val)
-            val = np.broadcast_to(val, (Tz, Ty, Tx))
-            band = np.maximum(band, val)
-            closer = (d < best_d) & (val > 0.05)
-            best_d = np.where(closer, d, best_d)
-            rot = q @ base_emb[wi]
-            for c in range(32):
-                emb[c] = np.where(closer, rot[c], emb[c])
-            phase = np.where(closer, ph_off + flip_s * float(wi), phase)
-        nrm = np.zeros((3, Tz, Ty, Tx), dtype=np.float32)
-        nrm[0] = np.broadcast_to(dx / rn, (Tz, Ty, Tx))
-        nrm[1] = np.broadcast_to(dy / rn, (Tz, Ty, Tx))
+                gap = (aa > 1.2) & (aa < 1.5) & (gz >= 40.0) & (gz <= 80.0)
+                valid &= ~gap
+            if not valid.any():
+                continue
+            pts = np.stack((lz, ly, lx), axis=-1).astype(np.float32)
+            logits = np.where(valid, 4.0, -4.0).astype(np.float32)
+            pts_list.append(pts)
+            val_list.append(logits)
+            phi_list.append(ph_off + flip_s * float(wi))
+            emb_list.append(q @ base_emb[wi])
+            a_med = float(np.arctan2(np.sin(aa[valid]).mean(), np.cos(aa[valid]).mean()))
+            nrm_list.append([0.0, math.sin(a_med), math.cos(a_med)])
+
+        if not pts_list:
+            return (
+                torch.empty((0, G, G, 3), dtype=torch.float32),
+                torch.empty((0, G, G), dtype=torch.float32),
+                torch.empty((0,), dtype=torch.float32),
+                torch.empty((0, 32), dtype=torch.float32),
+                torch.empty((0, 3, 3), dtype=torch.float32),
+            )
+        frames = canonical_frame_torch(torch.tensor(nrm_list, dtype=torch.float32))
         return (
-            torch.from_numpy(band),
-            torch.from_numpy(nrm),
-            torch.from_numpy(emb),
-            torch.from_numpy(phase),
+            torch.from_numpy(np.stack(pts_list, axis=0)),
+            torch.from_numpy(np.stack(val_list, axis=0)),
+            torch.tensor(phi_list, dtype=torch.float32),
+            torch.from_numpy(np.stack(emb_list, axis=0)),
+            frames,
         )
 
     lib_path = hx / "runtime" / "bin" / "libunroll-stream.so"

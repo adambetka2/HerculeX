@@ -5,7 +5,7 @@ Trace 1.6 selects the surface with `./run.sh unwrap --mode wsm|m7`. `wsm` is the
 | Mode | Surface | Layout |
 | --- | --- | --- |
 | `m7` | Published m7 probabilities or native m7 inference from CT | Stitched slab graphs, one papyrus strip |
-| `wsm` | Windings Segmentation Model (band, normal, 32-D embedding, phase) on Linux CUDA | Stitched slab graphs, one papyrus strip |
+| `wsm` | Windings Segmentation Model (dense winding heads + learned 49×49 mesh decoder) on Linux CUDA | Stitched slab graphs, one papyrus strip |
 
 Both modes share the same Trace stages and output layout. Fetch WSM weights with `./run.sh weights fetch wsm`.
 

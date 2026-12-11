@@ -80,39 +80,16 @@ def tile_core_box(tile_box, axis_starts, tile, unit_box):
     return tuple(core)
 
 
-def _trilinear_sample(vol, zf, yf, xf):
-    import torch
-
-    Z, Y, X = vol.shape
-    zc = zf.clamp(0.0, Z - 1.0001)
-    yc = yf.clamp(0.0, Y - 1.0001)
-    xc = xf.clamp(0.0, X - 1.0001)
-    z0 = zc.long()
-    y0 = yc.long()
-    x0 = xc.long()
-    fz = zc - z0.float()
-    fy = yc - y0.float()
-    fx = xc - x0.float()
-    z1 = (z0 + 1).clamp(max=Z - 1)
-    y1 = (y0 + 1).clamp(max=Y - 1)
-    x1 = (x0 + 1).clamp(max=X - 1)
-    c00 = vol[z0, y0, x0] * (1.0 - fx) + vol[z0, y0, x1] * fx
-    c01 = vol[z0, y1, x0] * (1.0 - fx) + vol[z0, y1, x1] * fx
-    c10 = vol[z1, y0, x0] * (1.0 - fx) + vol[z1, y0, x1] * fx
-    c11 = vol[z1, y1, x0] * (1.0 - fx) + vol[z1, y1, x1] * fx
-    c0 = c00 * (1.0 - fy) + c01 * fy
-    c1 = c10 * (1.0 - fy) + c11 * fy
-    return c0 * (1.0 - fz) + c1 * fz
-
-
-def extract_tile_surfels(
-    band, normal, embedding, phase, origin, unit_box, core_box, axis, mask_l4, stride=STRIDE, band_thr=0.22
+def extract_tile_mesh_surfels(
+    pts_zyx, valid_logits, phi_m, emb_m, frame_zyx, origin, tile_shape, unit_box, core_box, axis, mask_l4, stride=STRIDE
 ):
     import torch
-    from torch.nn import functional as F
+    from wsm_model import grid_normals_torch
 
+    if pts_zyx is None or pts_zyx.shape[0] == 0:
+        return None
     oz, oy, ox = origin
-    Tz, Ty, Tx = band.shape
+    Tz, Ty, Tx = tile_shape
     e0 = [
         max(0, unit_box[0][0] - oz) if oz == unit_box[0][0] else min(PAD, max(0, core_box[0][0] - oz)),
         max(0, unit_box[1][0] - oy) if oy == unit_box[1][0] else min(PAD, max(0, core_box[1][0] - oy)),
@@ -125,93 +102,104 @@ def extract_tile_surfels(
     ]
     if e0[0] >= e1[0] or e0[1] >= e1[1] or e0[2] >= e1[2]:
         return None
-    sub = band[e0[0] : e1[0], e0[1] : e1[1], e0[2] : e1[2]]
-    idx = torch.nonzero(sub >= band_thr, as_tuple=False)
-    if idx.numel() == 0:
+
+    pts = pts_zyx.float()
+    val_prob = valid_logits.float().sigmoid()
+    val = val_prob > 0.5
+    if not val.any():
         return None
-    z = idx[:, 0] + e0[0]
-    y = idx[:, 1] + e0[1]
-    x = idx[:, 2] + e0[2]
-    nrm = normal[:, z, y, x].float()
-    nx, ny, nz = nrm[0], nrm[1], nrm[2]
-    zf, yf, xf = z.float(), y.float(), x.float()
-    s0 = band[z, y, x].float()
-    sp = _trilinear_sample(band.float(), zf + nz, yf + ny, xf + nx)
-    sm = _trilinear_sample(band.float(), zf - nz, yf - ny, xf - nx)
-    curv = 2.0 * s0 - sp - sm
-    keep = (s0 >= sp) & (s0 >= sm) & (curv > 0.02)
-    if not keep.any():
-        return None
-    z, y, x = z[keep], y[keep], x[keep]
-    s0, sp, sm, curv = s0[keep], sp[keep], sm[keep], curv[keep]
-    nx, ny, nz = nx[keep], ny[keep], nz[keep]
-    delta = (0.5 * (sm - sp) / curv.clamp(min=1e-4)).clamp(-0.5, 0.5)
-    gz = oz + z.float() + delta * nz
-    gy = oy + y.float() + delta * ny
-    gx = ox + x.float() + delta * nx
-    in_unit = (
-        (gz >= unit_box[0][0])
+    n_zyx = grid_normals_torch(pts, frame_zyx[:, 2].float(), valid=val)
+
+    if pts.shape[1] >= 2 and pts.shape[2] >= 2:
+        v_quad = val[:, :-1, :-1] & val[:, 1:, :-1] & val[:, :-1, 1:] & val[:, 1:, 1:]
+        if v_quad.any():
+            e_r0 = pts[:, 1:, :-1] - pts[:, :-1, :-1]
+            e_r1 = pts[:, 1:, 1:] - pts[:, :-1, 1:]
+            e_c0 = pts[:, :-1, 1:] - pts[:, :-1, :-1]
+            e_c1 = pts[:, 1:, 1:] - pts[:, 1:, :-1]
+            lr0 = e_r0.norm(dim=-1)
+            lr1 = e_r1.norm(dim=-1)
+            lc0 = e_c0.norm(dim=-1)
+            lc1 = e_c1.norm(dim=-1)
+            n_q_len = torch.cross(e_r0, e_c0, dim=-1).norm(dim=-1)
+            good_q = (
+                v_quad
+                & (lr0 >= 1.0)
+                & (lr0 <= 14.0)
+                & (lr1 >= 1.0)
+                & (lr1 <= 14.0)
+                & (lc0 >= 1.0)
+                & (lc0 <= 14.0)
+                & (lc1 >= 1.0)
+                & (lc1 <= 14.0)
+                & (n_q_len > 0.5)
+            )
+            keep_q = torch.zeros_like(val)
+            keep_q[:, :-1, :-1] |= good_q
+            keep_q[:, 1:, :-1] |= good_q
+            keep_q[:, :-1, 1:] |= good_q
+            keep_q[:, 1:, 1:] |= good_q
+            val = val & keep_q
+            if not val.any():
+                return None
+
+    lz, ly, lx = pts[..., 0], pts[..., 1], pts[..., 2]
+    gz = oz + lz
+    gy = oy + ly
+    gx = ox + lx
+    keep = (
+        val
+        & (lz >= e0[0])
+        & (lz < e1[0])
+        & (ly >= e0[1])
+        & (ly < e1[1])
+        & (lx >= e0[2])
+        & (lx < e1[2])
+        & (gz >= unit_box[0][0])
         & (gz < unit_box[0][1])
         & (gy >= unit_box[1][0])
         & (gy < unit_box[1][1])
         & (gx >= unit_box[2][0])
         & (gx < unit_box[2][1])
     )
-    if not in_unit.any():
+    idx = torch.nonzero(keep, as_tuple=False)
+    if idx.numel() == 0:
         return None
-    z, y, x = z[in_unit], y[in_unit], x[in_unit]
-    s0, nx, ny, nz = s0[in_unit], nx[in_unit], ny[in_unit], nz[in_unit]
-    gz, gy, gx = gz[in_unit], gy[in_unit], gx[in_unit]
-    emb = F.normalize(embedding[:, z, y, x].T.float(), dim=-1, eps=1e-6)
-    ph = phase[z, y, x].float()
+    wi = idx[:, 0]
+    rr = idx[:, 1]
+    cc = idx[:, 2]
+    gz_k = gz[wi, rr, cc]
+    gy_k = gy[wi, rr, cc]
+    gx_k = gx[wi, rr, cc]
+    n_k = n_zyx[wi, rr, cc]
+    nx_k, ny_k, nz_k = n_k[:, 2], n_k[:, 1], n_k[:, 0]
+    sc_k = val_prob[wi, rr, cc]
 
-    cz = torch.div(gz.long(), stride, rounding_mode="floor")
-    cy = torch.div(gy.long(), stride, rounding_mode="floor")
-    cx = torch.div(gx.long(), stride, rounding_mode="floor")
-    cell_key = (cz << 32) | ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
-    order = torch.argsort(s0, descending=True)
-    cell_key = cell_key[order]
-    z, y, x = z[order], y[order], x[order]
-    gz, gy, gx = gz[order], gy[order], gx[order]
-    nx, ny, nz = nx[order], ny[order], nz[order]
-    s0, emb, ph = s0[order], emb[order], ph[order]
+    order = torch.argsort(sc_k, descending=True)
+    wi = wi[order]
+    gz_k, gy_k, gx_k = gz_k[order], gy_k[order], gx_k[order]
+    nx_k, ny_k, nz_k = nx_k[order], ny_k[order], nz_k[order]
+    sc_k = sc_k[order]
 
+    cz = torch.div(gz_k.long(), stride, rounding_mode="floor")
+    cy = torch.div(gy_k.long(), stride, rounding_mode="floor")
+    cx = torch.div(gx_k.long(), stride, rounding_mode="floor")
+    cell_key = (wi.long() << 48) | ((cz & 0xFFFF) << 32) | ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
     uniq, inv = torch.unique(cell_key, return_inverse=True)
-    nc = uniq.shape[0]
-    dev = s0.device
-    rem = torch.ones(cell_key.shape[0], dtype=torch.bool, device=dev)
-    chosen = []
-    for _ in range(3):
-        cand = torch.nonzero(rem, as_tuple=False).squeeze(1)
-        if cand.numel() == 0:
-            break
-        first = torch.full((nc,), -1, dtype=torch.long, device=dev)
-        c_inv = inv[cand]
-        first.scatter_reduce_(0, c_inv, cand, reduce="amin", include_self=False)
-        picked = first[first >= 0]
-        if picked.numel() == 0:
-            break
-        chosen.append(picked)
-        p_cell = inv[picked]
-        cell_slot = torch.full((nc,), -1, dtype=torch.long, device=dev)
-        cell_slot[p_cell] = torch.arange(picked.numel(), device=dev)
-        rem_idx = torch.nonzero(rem, as_tuple=False).squeeze(1)
-        slots = cell_slot[inv[rem_idx]]
-        has_pick = slots >= 0
-        if has_pick.any():
-            r_sub = rem_idx[has_pick]
-            cos_sim = (emb[r_sub] * emb[picked[slots[has_pick]]]).sum(dim=-1)
-            rem[r_sub[cos_sim >= 0.45]] = False
-        rem[picked] = False
-
-    if not chosen:
+    dev = sc_k.device
+    first = torch.full((uniq.shape[0],), wi.shape[0], dtype=torch.long, device=dev)
+    first.scatter_reduce_(0, inv, torch.arange(wi.shape[0], device=dev), reduce="amin", include_self=True)
+    sel = first[first < wi.shape[0]]
+    if sel.numel() == 0:
         return None
-    sel = torch.cat(chosen)
-    pos = torch.stack((gx[sel], gy[sel], gz[sel]), dim=-1).cpu().numpy().astype(np.float32)
-    nrm_np = torch.stack((nx[sel], ny[sel], nz[sel]), dim=-1).cpu().numpy().astype(np.float32)
-    sc_np = s0[sel].cpu().numpy().astype(np.float32)
-    emb_np = emb[sel].cpu().numpy().astype(np.float32)
-    ph_np = ph[sel].cpu().numpy().astype(np.float32)
+
+    wi_sel = wi[sel]
+    pos = torch.stack((gx_k[sel], gy_k[sel], gz_k[sel]), dim=-1).cpu().numpy().astype(np.float32)
+    nrm_np = torch.stack((nx_k[sel], ny_k[sel], nz_k[sel]), dim=-1).cpu().numpy().astype(np.float32)
+    sc_np = sc_k[sel].cpu().numpy().astype(np.float32)
+    emb_np = emb_m.float()[wi_sel].cpu().numpy().astype(np.float32)
+    ph_np = phi_m.float()[wi_sel].cpu().numpy().astype(np.float32)
+    sheet_np = wi_sel.cpu().numpy().astype(np.int32)
 
     if mask_l4 is not None:
         mz, my, mx = mask_l4.shape
@@ -221,12 +209,13 @@ def extract_tile_surfels(
         mkeep = mask_l4[iz, iy, ix]
         if not mkeep.any():
             return None
-        pos, nrm_np, sc_np, emb_np, ph_np = (
+        pos, nrm_np, sc_np, emb_np, ph_np, sheet_np = (
             pos[mkeep],
             nrm_np[mkeep],
             sc_np[mkeep],
             emb_np[mkeep],
             ph_np[mkeep],
+            sheet_np[mkeep],
         )
 
     acx, acy = axis_center(axis, pos[:, 2])
@@ -250,6 +239,7 @@ def extract_tile_surfels(
         "theta": theta,
         "emb": emb_np,
         "phase": ph_np,
+        "sheet": sheet_np,
         "core": core,
     }
 
@@ -261,28 +251,35 @@ def _uf_find(parent, x):
     return x
 
 
-def build_tile_graph(pos, nrm, theta, emb, phase, core, curl):
+def build_tile_graph(pos, nrm, theta, emb, phase, core, curl, sheet=None):
     n = len(pos)
     if n == 0:
         return None
     tree = cKDTree(pos)
-    pairs = tree.query_pairs(15.0, output_type="ndarray")
+    pairs = tree.query_pairs(18.0 if sheet is not None else 15.0, output_type="ndarray")
     direct_u = np.empty(0, dtype=np.int32)
     direct_v = np.empty(0, dtype=np.int32)
     direct_c = np.empty(0, dtype=np.float32)
     if len(pairs):
         u, v = pairs[:, 0], pairs[:, 1]
-        cos_e = (emb[u] * emb[v]).sum(axis=1)
-        dphi = np.abs(phase[v] - phase[u])
         ndot = (nrm[u] * nrm[v]).sum(axis=1)
-        dp = pos[v] - pos[u]
-        nmid = 0.5 * (nrm[u] + nrm[v])
-        dn = np.abs((dp * nmid).sum(axis=1))
-        ok = (cos_e >= 0.55) & (dphi <= 0.35) & (ndot >= 0.55) & (dn <= 4.5)
-        if ok.any():
-            direct_u = u[ok].astype(np.int32)
-            direct_v = v[ok].astype(np.int32)
-            direct_c = cos_e[ok].astype(np.float32)
+        if sheet is not None:
+            ok = (sheet[u] == sheet[v]) & (ndot >= 0.45)
+            if ok.any():
+                direct_u = u[ok].astype(np.int32)
+                direct_v = v[ok].astype(np.int32)
+                direct_c = np.maximum(0.5, ndot[ok]).astype(np.float32)
+        else:
+            cos_e = (emb[u] * emb[v]).sum(axis=1)
+            dphi = np.abs(phase[v] - phase[u])
+            dp = pos[v] - pos[u]
+            nmid = 0.5 * (nrm[u] + nrm[v])
+            dn = np.abs((dp * nmid).sum(axis=1))
+            ok = (cos_e >= 0.55) & (dphi <= 0.35) & (ndot >= 0.55) & (dn <= 4.5)
+            if ok.any():
+                direct_u = u[ok].astype(np.int32)
+                direct_v = v[ok].astype(np.int32)
+                direct_c = cos_e[ok].astype(np.float32)
 
     parent = list(range(n))
     tref = theta.astype(np.float64).tolist()
@@ -327,8 +324,12 @@ def build_tile_graph(pos, nrm, theta, emb, phase, core, curl):
     patch_emb /= np.maximum(enorm, 1e-6)
     order_p = np.argsort(pid)
     splits = np.searchsorted(pid[order_p], np.arange(npatch + 1))
+    patch_sheet = np.full(npatch, -1, dtype=np.int32)
     for p in range(npatch):
-        patch_phase[p] = float(np.median(phase[order_p[splits[p] : splits[p + 1]]]))
+        members = order_p[splits[p] : splits[p + 1]]
+        patch_phase[p] = float(np.median(phase[members]))
+        if sheet is not None:
+            patch_sheet[p] = int(sheet[members[0]])
 
     terms = []
     if len(direct_u):
@@ -351,16 +352,44 @@ def build_tile_graph(pos, nrm, theta, emb, phase, core, curl):
     mutexes = set()
     ord_acc = defaultdict(lambda: [0, 0.0, 0.0])
     bridge_acc = defaultdict(lambda: [0, 0.0, 0.0, 0.0])
-    k_q = min(16, n)
-    if k_q > 1 and npatch > 1:
-        dists, nbrs = tree.query(pos, k=k_q, distance_upper_bound=48.0)
-        src = np.repeat(np.arange(n, dtype=np.int32), k_q)
-        dst = nbrs.reshape(-1)
-        dist = dists.reshape(-1)
-        valid = (dst < n) & (dst > src) & np.isfinite(dist) & (dist > 0.5)
-        if valid.any():
-            su = src[valid]
-            sv = dst[valid].astype(np.int32)
+    if npatch > 1:
+        su_parts = []
+        sv_parts = []
+        if sheet is not None:
+            p_lists = [order_p[splits[p] : splits[p + 1]] for p in range(npatch)]
+            p_pos = [pos[idx] for idx in p_lists]
+            p_min = np.array([arr.min(axis=0) for arr in p_pos], dtype=np.float32)
+            p_max = np.array([arr.max(axis=0) for arr in p_pos], dtype=np.float32)
+            p_trees = [cKDTree(arr) for arr in p_pos]
+            for pa in range(npatch):
+                for pb in range(pa + 1, npatch):
+                    if np.any(p_min[pa] - p_max[pb] > 48.0) or np.any(p_min[pb] - p_max[pa] > 48.0):
+                        continue
+                    k_b = min(4, len(p_lists[pb]))
+                    dists, nbrs = p_trees[pb].query(p_pos[pa], k=k_b, distance_upper_bound=48.0)
+                    if k_b == 1:
+                        dists = dists[:, None]
+                        nbrs = nbrs[:, None]
+                    ok = np.isfinite(dists) & (nbrs < len(p_lists[pb])) & (dists > 0.5)
+                    if ok.any():
+                        ia = np.broadcast_to(p_lists[pa][:, None], nbrs.shape)[ok]
+                        ib = p_lists[pb][nbrs[ok]]
+                        su_parts.append(ia.astype(np.int32))
+                        sv_parts.append(ib.astype(np.int32))
+        else:
+            k_q = min(16, n)
+            if k_q > 1:
+                dists, nbrs = tree.query(pos, k=k_q, distance_upper_bound=48.0)
+                src = np.repeat(np.arange(n, dtype=np.int32), k_q)
+                dst = nbrs.reshape(-1)
+                dist = dists.reshape(-1)
+                valid = (dst < n) & (dst > src) & np.isfinite(dist) & (dist > 0.5)
+                if valid.any():
+                    su_parts.append(src[valid])
+                    sv_parts.append(dst[valid].astype(np.int32))
+        if su_parts:
+            su = np.concatenate(su_parts)
+            sv = np.concatenate(sv_parts)
             pu = pid[su]
             pv = pid[sv]
             diff = pu != pv
@@ -377,7 +406,8 @@ def build_tile_graph(pos, nrm, theta, emb, phase, core, curl):
                     (cos_p >= 0.65)
                     & (np.abs(dph_p) <= 0.25)
                     & (ndot >= 0.70)
-                    & (np.abs(dn) <= 6.0)
+                    & (np.abs(dn) <= 3.5)
+                    & (lat2 >= 4.0 * dn * dn)
                 )
                 if bmask.any():
                     for a, b, u0, v0, c0 in zip(
@@ -390,8 +420,13 @@ def build_tile_graph(pos, nrm, theta, emb, phase, core, curl):
                         acc[2] = float(theta[u0] if a < b else theta[v0])
                         acc[3] = float(theta[v0] if a < b else theta[u0])
 
+                diff_sheet = (
+                    (patch_sheet[pu] != patch_sheet[pv]) if sheet is not None else np.ones(len(pu), dtype=bool)
+                )
+                stacked_geom = diff_sheet & (np.abs(dn) >= 3.5) & (lat2 <= 144.0)
                 omask = (
-                    (cos_p <= 0.20)
+                    diff_sheet
+                    & ((cos_p <= 0.30) | (np.abs(dph_p) >= 0.55) | stacked_geom)
                     & (ndot >= 0.70)
                     & (np.abs(dn) >= 2.0)
                     & (np.abs(dn) <= 45.0)
@@ -457,19 +492,31 @@ def match_overlap(a, b, patch_theta, curl):
     if len(a["pos"]) == 0 or len(b["pos"]) == 0:
         return []
     tree = cKDTree(b["pos"])
-    dists, idx = tree.query(a["pos"], distance_upper_bound=5.0)
-    ok = np.isfinite(dists) & (idx < len(b["pos"]))
-    if not ok.any():
+    k = min(4, len(b["pos"]))
+    dists, idx = tree.query(a["pos"], k=k, distance_upper_bound=8.0)
+    if k == 1:
+        dists = dists[:, None]
+        idx = idx[:, None]
+    valid = np.isfinite(dists) & (idx < len(b["pos"]))
+    if not valid.any():
         return []
-    ia = np.nonzero(ok)[0]
-    ib = idx[ok]
-    ndot = (a["nrm"][ia] * b["nrm"][ib]).sum(axis=1)
-    dp = b["pos"][ib] - a["pos"][ia]
-    dn = np.abs((dp * a["nrm"][ia]).sum(axis=1))
-    keep = (ndot >= 0.72) & (dn <= 2.5)
+    na = len(a["pos"])
+    ia_all = np.broadcast_to(np.arange(na, dtype=np.int32)[:, None], idx.shape)[valid]
+    ib_all = idx[valid].astype(np.int32)
+    ndot = (a["nrm"][ia_all] * b["nrm"][ib_all]).sum(axis=1)
+    dp = b["pos"][ib_all] - a["pos"][ia_all]
+    dn = np.abs((dp * a["nrm"][ia_all]).sum(axis=1))
+    lat2 = np.maximum(0.0, (dp * dp).sum(axis=1) - dn * dn)
+    keep = (ndot >= 0.72) & (dn <= 2.2) & (lat2 <= 64.0)
     if not keep.any():
         return []
-    ia, ib = ia[keep], ib[keep]
+    ia_k, ib_k = ia_all[keep], ib_all[keep]
+    cost = dn[keep] * dn[keep] + 0.05 * lat2[keep]
+    ord_c = np.lexsort((cost, ia_k))
+    ia_s, ib_s = ia_k[ord_c], ib_k[ord_c]
+    first = np.ones(len(ia_s), dtype=bool)
+    first[1:] = ia_s[1:] != ia_s[:-1]
+    ia, ib = ia_s[first], ib_s[first]
     acc = defaultdict(lambda: [0, 0.0, 0.0])
     for u, v in zip(ia, ib, strict=True):
         pa = int(a["gpatch"][u])
@@ -608,7 +655,6 @@ def trace_unit_tiles(
     min_nodes=200,
     min_votes=5,
     use_cuda_flow=True,
-    band_thr=0.22,
 ):
     surf_chunks = []
     all_ptheta = []
@@ -621,19 +667,31 @@ def trace_unit_tiles(
     y_order = {y: i for i, y in enumerate(axis_starts[1])}
     x_order = {x: i for i, x in enumerate(axis_starts[2])}
 
-    for tile_box, band, normal, emb, phase in tile_iter:
+    for tile_box, pts_zyx, valid_logits, phi_m, emb_m, frame_zyx in tile_iter:
         origin = tuple(lo for lo, _ in tile_box)
+        tile_shape = tuple(hi - lo for lo, hi in tile_box)
         core_box = tile_core_box(tile_box, axis_starts, TILE, unit_box)
         zi, yi, xi = z_order[origin[0]], y_order[origin[1]], x_order[origin[2]]
 
-        ext = extract_tile_surfels(
-            band, normal, emb, phase, origin, unit_box, core_box, axis, mask_l4, STRIDE, band_thr
+        ext = extract_tile_mesh_surfels(
+            pts_zyx,
+            valid_logits,
+            phi_m,
+            emb_m,
+            frame_zyx,
+            origin,
+            tile_shape,
+            unit_box,
+            core_box,
+            axis,
+            mask_l4,
+            STRIDE,
         )
-        del band, normal, emb, phase
+        del pts_zyx, valid_logits, phi_m, emb_m, frame_zyx
         if ext is None:
             continue
         g = build_tile_graph(
-            ext["pos"], ext["nrm"], ext["theta"], ext["emb"], ext["phase"], ext["core"], curl
+            ext["pos"], ext["nrm"], ext["theta"], ext["emb"], ext["phase"], ext["core"], curl, ext["sheet"]
         )
         if g is None:
             continue
@@ -758,7 +816,7 @@ def run(args):
             mask_path,
             args.work / "axis.json",
         ],
-        ["wsm-arch-b", ct_src, weights.name, TILE, STEP, cfg, units],
+        ["wsm-full-mesh", ct_src, weights.name, TILE, STEP, cfg, units],
     )
     pending = []
     for unit in chosen:
@@ -783,7 +841,7 @@ def run(args):
         mask = np.load(mask_path, mmap_mode="r").astype(bool, copy=False)
 
     axis = load_axis(args.work / "axis.json")
-    batch_sz = max(1, min(3, int(os.getenv("UNROLL_WSM_BATCH", "2"))))
+    batch_sz = max(1, min(3, int(os.getenv("UNROLL_WSM_BATCH", "1"))))
     amp_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
     torch.backends.cudnn.benchmark = False
     model = load_wsm(weights, device="cuda", fetch=False)
@@ -850,19 +908,39 @@ def run(args):
                             continue
                         inp = host.to("cuda", non_blocking=True)
                         with torch.autocast("cuda", dtype=amp_dtype):
-                            b_all, n_all, e_all, p_all = model(inp)
-                        for j, key in enumerate(valid):
-                            tz = key[0][1] - key[0][0]
-                            ty = key[1][1] - key[1][0]
-                            tx = key[2][1] - key[2][0]
-                            yield (
-                                key,
-                                b_all[j, :tz, :ty, :tx],
-                                n_all[j, :, :tz, :ty, :tx],
-                                e_all[j, :, :tz, :ty, :tx],
-                                p_all[j, :tz, :ty, :tx],
-                            )
-                        del inp, b_all, n_all, e_all, p_all
+                            enc = model.encode_cube(inp)
+                            for j, key in enumerate(valid):
+                                tz = key[0][1] - key[0][0]
+                                ty = key[1][1] - key[1][0]
+                                tx = key[2][1] - key[2][0]
+                                enc_j = {k: v[j : j + 1] for k, v in enc.items()}
+                                inf = model.infer_encoded_cube(
+                                    enc_j, valid_bounds=(tz, ty, tx), residual_pass=True
+                                )
+                                if (
+                                    inf["pred"] is None
+                                    and float(enc_j["band_p"][0, 0, :tz, :ty, :tx].max().item()) >= 0.30
+                                ):
+                                    inf = model.infer_encoded_cube(
+                                        enc_j,
+                                        valid_bounds=(tz, ty, tx),
+                                        band_thresh=0.30,
+                                        residual_pass=True,
+                                    )
+                                del enc_j
+                                if inf["pred"] is not None:
+                                    pred = inf["pred"]
+                                    frames = torch.stack([w["frame_zyx"] for w in inf["windings"]], dim=0)
+                                    yield (
+                                        key,
+                                        pred["pts_33"],
+                                        pred["valid_33"],
+                                        pred["phi_m"],
+                                        pred["emb_m"],
+                                        frames,
+                                    )
+                                del inf
+                        del inp, enc
 
                 with tempfile.TemporaryDirectory(dir=args.set_dir) as tmp:
                     stage = Path(tmp)

@@ -51,7 +51,7 @@ def _clean_key(k):
     return k[7:] if k.startswith("module.") else k
 
 
-def extract_winding_state(src):
+def extract_wsm_state(src):
     import torch
 
     ck = torch.load(src, map_location="cpu", weights_only=False)
@@ -63,21 +63,37 @@ def extract_winding_state(src):
                     merged[_clean_key(k)] = v
     else:
         merged = {_clean_key(k): v for k, v in ck.items()}
+    skip = {
+        "winding.atlas.backbone.mask_token",
+        "winding.atlas.backbone.local_cls_norm.weight",
+        "winding.atlas.backbone.local_cls_norm.bias",
+    }
     out = {}
     for k, v in merged.items():
-        if not k.startswith("winding.") or ".all_modules." in k:
+        if ".all_modules." in k or k in skip:
             continue
-        nk = k[8:]
-        if nk in (
-            "atlas.backbone.mask_token",
-            "atlas.backbone.local_cls_norm.weight",
-            "atlas.backbone.local_cls_norm.bias",
-        ):
-            continue
-        out[nk] = v.detach().cpu().contiguous()
-    if not out:
-        raise ValueError(f"no winding.* weights in {src}")
+        out[k] = v.detach().cpu().contiguous()
+    if "uv_query" not in out or not any(k.startswith("winding.") for k in out):
+        raise ValueError(f"incomplete WSM checkpoint (missing winding or mesh decoder): {src}")
     return out
+
+
+def has_mesh_weights(path):
+    p = Path(path)
+    if not p.is_file():
+        return False
+    try:
+        with p.open("rb") as f:
+            raw_len = f.read(8)
+            if len(raw_len) < 8:
+                return False
+            hlen = struct.unpack("<Q", raw_len)[0]
+            if hlen > 64 << 20:
+                return False
+            meta = json.loads(f.read(hlen))
+    except (OSError, ValueError):
+        return False
+    return "uv_query" in meta and "winding.atlas.decoder.band.weight" in meta
 
 
 def save_safetensors(state, dst):
@@ -88,7 +104,18 @@ def save_safetensors(state, dst):
     offset = 0
     for k in sorted(state):
         t = state[k].detach().cpu().contiguous()
-        keep_f32 = t.ndim < 2 or "rope_embed." in k
+        keep_f32 = (
+            t.ndim < 2
+            or "rope_embed." in k
+            or k
+            in (
+                "uv_query",
+                "winding.atlas.backbone.cls_token",
+                "winding.atlas.backbone.reg_token",
+            )
+            or k.endswith(".null_kv")
+            or k.startswith(("coarse_delta.", "coarse_valid.", "refine_delta.", "refine_valid."))
+        )
         if t.is_floating_point() and not keep_f32:
             raw = t.to(torch.bfloat16).view(torch.uint16).numpy().tobytes()
             dtype = "BF16"
@@ -148,7 +175,7 @@ def export_checkpoint(src, dst=None, verify_sha=False):
     dst = Path(dst) if dst else default_path()
     if verify_sha and sha256_file(src) != SHA256:
         raise ValueError(f"{src} does not match expected sha256 {SHA256}")
-    return save_safetensors(extract_winding_state(src), dst)
+    return save_safetensors(extract_wsm_state(src), dst)
 
 
 def _cached_hf():
@@ -172,7 +199,7 @@ def resolve_weights(path=None, fetch=True):
             return p
         raise FileNotFoundError(f"WSM weights not found: {p}")
     dst = default_path()
-    if dst.is_file():
+    if has_mesh_weights(dst):
         return dst
     if not fetch:
         return dst
@@ -206,6 +233,8 @@ def main():
         src = Path(args[1])
         dst = default_path()
         if src.suffix == ".safetensors":
+            if not has_mesh_weights(src):
+                raise ValueError(f"safetensors missing WSM mesh decoder weights: {src}")
             dst.parent.mkdir(parents=True, exist_ok=True)
             part = dst.with_name(f"{dst.name}.{os.getpid()}.part")
             part.write_bytes(src.read_bytes())
@@ -216,7 +245,8 @@ def main():
         return
     if args[0] == "status":
         p = default_path()
-        print(f"{'WSM v4 (CUDA surface + winding)':36s} {'ready' if p.is_file() else 'missing':8s} {p}")
+        state = "ready" if has_mesh_weights(p) else ("stale" if p.is_file() else "missing")
+        print(f"{'WSM v4 (CUDA winding + mesh)':36s} {state:8s} {p}")
         return
     sys.exit("Usage: ./run.sh weights fetch wsm | import wsm FILE | status")
 
