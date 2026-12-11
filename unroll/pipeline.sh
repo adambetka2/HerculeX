@@ -92,10 +92,7 @@ unit_names() {
 
 build() {
     local bin newer
-    local targets=(runtime/bin/unroll-trace runtime/bin/unroll-stitch runtime/bin/unroll-layout runtime/bin/libatlas-ct.so)
-    if [ "$(uname)" != Darwin ] && command -v nvcc >/dev/null 2>&1; then
-        targets+=(runtime/bin/libunroll-stream.so)
-    fi
+    local targets=(runtime/bin/unroll-trace runtime/bin/unroll-stitch runtime/bin/unroll-layout runtime/bin/libatlas-ct.so runtime/bin/libunroll-stream.so)
     for bin in "${targets[@]}"; do
         newer=""
         if [ -x "$bin" ]; then
@@ -200,6 +197,16 @@ stitch() {
             options+=("$option")
         fi
     done
+    if [ "$UNROLL_MODE" = wsm ]; then
+        local wsm_opts=()
+        if [ "$partial" -eq 1 ]; then
+            wsm_opts=(--partial)
+        fi
+        build
+        ./run.sh runner.build_stage "$runs/pieces" python3 -I "$here/wsm_mesh.py" --work "$work" \
+            --set-dir "$units_dir" ${wsm_opts[@]+"${wsm_opts[@]}"} ${options[@]+"${options[@]}"} --out
+        return
+    fi
     while read -r name z0 z1; do
         graph=$units_dir/graphs/$name
         if [ ! -s "$graph/surfels.bin" ] || [ "$(wc -c <"$graph/surfels.bin")" -lt 16 ] ||

@@ -965,7 +965,7 @@ static double number(const char *v) {
     return x;
 }
 int main(int argc, char **argv) {
-    Layout l = {.s = {.stride = 8,
+    Layout l = {.s = {.stride = 0,
                     .bin = .05,
                     .scale = 64,
                     .tolerance = .2,
@@ -1022,12 +1022,17 @@ int main(int argc, char **argv) {
         else
             die("unknown layout option: %s", key);
     }
-    need(s->folder && s->out && s->stride > 0 && s->scale > 0 && s->bin > 0 && s->contacts >= 1 &&
+    need(s->folder && s->out && s->stride >= 0 && s->scale > 0 && s->bin > 0 && s->contacts >= 1 &&
             s->trim >= 0 && s->trim < .5,
         "invalid layout settings (use --pieces DIR --out DIR)");
     Arena mem = arena(GB);
     json_object *rec = json_read(fmt(&mem, "%s/record.json", s->folder)),
                 *list = jget(rec, "pieces");
+    if (!s->stride) {
+        json_object *st = NULL;
+        s->stride = json_object_object_get_ex(rec, "stride", &st) ? json_object_get_double(st) : 8;
+    }
+    need(s->stride > 0, "invalid stride");
     if (!s->voxel)
         s->voxel = jf64(rec, "voxel_um");
     need(s->voxel > 0, "invalid voxel size");

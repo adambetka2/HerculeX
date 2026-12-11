@@ -1,116 +1,88 @@
 import argparse
-import ctypes as ct
 import fcntl
 import itertools
 import json
-import math
 import os
 import sys
 import tempfile
 import time
-from collections import defaultdict, deque
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from scipy.spatial import cKDTree
+from scipy import ndimage as ndi
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from atlas_plan import CT, masked, positions
-from trace_stream import ct_url, digest, graph_size_ok, native_log
+from trace_stream import ct_url, digest, native_log
+from wsm_mesh import load_axis, make_blend_window, orient_patch_grid
 
 TILE = 192
-STEP = 160
+STEP = int(os.getenv("UNROLL_WSM_STEP", "144"))
 PAD = 8
-STRIDE = 8
-SURFEL_DTYPE = np.dtype(
-    [
-        ("x", "<f4"),
-        ("y", "<f4"),
-        ("z", "<f4"),
-        ("nx", "<f4"),
-        ("ny", "<f4"),
-        ("nz", "<f4"),
-        ("score", "<f4"),
-        ("cos_w", "<f4"),
-        ("sin_w", "<f4"),
-        ("spacing", "<f4"),
-        ("theta", "<f4"),
-        ("cell", "<i4"),
-        ("count", "<i4"),
-        ("patch", "<i4"),
-        ("winding", "<i4"),
-    ]
-)
 
 
-def load_axis(path):
-    pts = np.asarray(json.loads(Path(path).read_text()), dtype=np.float64)
-    if pts.ndim != 2 or pts.shape[1] != 3 or len(pts) == 0:
-        raise ValueError(f"invalid axis file {path}")
-    return pts[np.argsort(pts[:, 0])]
+def _sample_enc_3d(vol_c, pts_zyx, padding_mode="zeros"):
+    import torch
+    from torch.nn import functional as F
+
+    _c, d, h, w = vol_c.shape
+    n = pts_zyx.shape[0]
+    z = pts_zyx[:, 0] / max(d - 1, 1) * 2.0 - 1.0
+    y = pts_zyx[:, 1] / max(h - 1, 1) * 2.0 - 1.0
+    x = pts_zyx[:, 2] / max(w - 1, 1) * 2.0 - 1.0
+    g = torch.stack((x, y, z), dim=-1).reshape(1, n, 1, 1, 3)
+    samp = F.grid_sample(
+        vol_c[None].float(), g, mode="bilinear", padding_mode=padding_mode, align_corners=True
+    )
+    return samp[0, :, :, 0, 0].transpose(0, 1)
 
 
-def axis_center(axis, z):
-    zf = np.asarray(z, dtype=np.float64)
-    cx = np.interp(zf, axis[:, 0], axis[:, 1])
-    cy = np.interp(zf, axis[:, 0], axis[:, 2])
-    return cx, cy
-
-
-def seam_turns(a, b):
-    return -int(round((float(b) - float(a)) / (2.0 * math.pi)))
-
-
-def _wrap_diff(a, b):
-    d = b - a
-    return d - 2.0 * math.pi * round(d / (2.0 * math.pi))
-
-
-def tile_core_box(tile_box, axis_starts, tile, unit_box):
-    core = []
-    for d in range(3):
-        lo, hi = tile_box[d]
-        starts = axis_starts[d]
-        idx = starts.index(lo)
-        c0 = unit_box[d][0] if idx == 0 else (starts[idx - 1] + tile + lo) // 2
-        c1 = unit_box[d][1] if idx + 1 == len(starts) else (lo + tile + starts[idx + 1]) // 2
-        core.append((max(unit_box[d][0], c0), min(unit_box[d][1], c1)))
-    return tuple(core)
-
-
-def extract_tile_mesh_surfels(
-    pts_zyx, valid_logits, phi_m, emb_m, frame_zyx, origin, tile_shape, unit_box, core_box, axis, mask_l4, stride=STRIDE
+def extract_tile_meshes(
+    pts_zyx,
+    valid_logits,
+    phi_m,
+    emb_m,
+    origin,
+    tile_shape,
+    unit_box,
+    axis,
+    mask_l4,
+    curl,
+    enc_normal_zyx=None,
+    enc_band_p=None,
+    min_verts=24,
 ):
     import torch
-    from wsm_model import grid_normals_torch
+    from torch.nn import functional as F
 
     if pts_zyx is None or pts_zyx.shape[0] == 0:
-        return None
+        return []
     oz, oy, ox = origin
     Tz, Ty, Tx = tile_shape
     e0 = [
-        max(0, unit_box[0][0] - oz) if oz == unit_box[0][0] else min(PAD, max(0, core_box[0][0] - oz)),
-        max(0, unit_box[1][0] - oy) if oy == unit_box[1][0] else min(PAD, max(0, core_box[1][0] - oy)),
-        max(0, unit_box[2][0] - ox) if ox == unit_box[2][0] else min(PAD, max(0, core_box[2][0] - ox)),
+        max(0, unit_box[0][0] - oz) if oz == unit_box[0][0] else PAD,
+        max(0, unit_box[1][0] - oy) if oy == unit_box[1][0] else PAD,
+        max(0, unit_box[2][0] - ox) if ox == unit_box[2][0] else PAD,
     ]
     e1 = [
-        min(Tz, unit_box[0][1] - oz) if oz + Tz >= unit_box[0][1] else max(Tz - PAD, min(Tz, core_box[0][1] - oz)),
-        min(Ty, unit_box[1][1] - oy) if oy + Ty >= unit_box[1][1] else max(Ty - PAD, min(Ty, core_box[1][1] - oy)),
-        min(Tx, unit_box[2][1] - ox) if ox + Tx >= unit_box[2][1] else max(Tx - PAD, min(Tx, core_box[2][1] - ox)),
+        min(Tz, unit_box[0][1] - oz) if oz + Tz >= unit_box[0][1] else Tz - PAD,
+        min(Ty, unit_box[1][1] - oy) if oy + Ty >= unit_box[1][1] else Ty - PAD,
+        min(Tx, unit_box[2][1] - ox) if ox + Tx >= unit_box[2][1] else Tx - PAD,
     ]
     if e0[0] >= e1[0] or e0[1] >= e1[1] or e0[2] >= e1[2]:
-        return None
+        return []
 
     pts = pts_zyx.float()
     val_prob = valid_logits.float().sigmoid()
-    val = val_prob > 0.5
+    val = val_prob >= 0.5
     if not val.any():
-        return None
-    n_zyx = grid_normals_torch(pts, frame_zyx[:, 2].float(), valid=val)
+        return []
 
-    if pts.shape[1] >= 2 and pts.shape[2] >= 2:
+    m, gh, gw, _ = pts.shape
+    if gh >= 2 and gw >= 2:
         v_quad = val[:, :-1, :-1] & val[:, 1:, :-1] & val[:, :-1, 1:] & val[:, 1:, 1:]
         if v_quad.any():
             e_r0 = pts[:, 1:, :-1] - pts[:, :-1, :-1]
@@ -121,35 +93,47 @@ def extract_tile_mesh_surfels(
             lr1 = e_r1.norm(dim=-1)
             lc0 = e_c0.norm(dim=-1)
             lc1 = e_c1.norm(dim=-1)
-            n_q_len = torch.cross(e_r0, e_c0, dim=-1).norm(dim=-1)
+            nq = torch.cross(e_r0, e_c0, dim=-1)
+            nlen = nq.norm(dim=-1)
             good_q = (
                 v_quad
-                & (lr0 >= 1.0)
-                & (lr0 <= 14.0)
-                & (lr1 >= 1.0)
-                & (lr1 <= 14.0)
-                & (lc0 >= 1.0)
-                & (lc0 <= 14.0)
-                & (lc1 >= 1.0)
-                & (lc1 <= 14.0)
-                & (n_q_len > 0.5)
+                & (lr0 >= 1.2)
+                & (lr0 <= 11.5)
+                & (lr1 >= 1.2)
+                & (lr1 <= 11.5)
+                & (lc0 >= 1.2)
+                & (lc0 <= 11.5)
+                & (lc1 >= 1.2)
+                & (lc1 <= 11.5)
+                & (nlen > 0.5)
             )
+            if enc_normal_zyx is not None:
+                q_mid = 0.25 * (
+                    pts[:, :-1, :-1] + pts[:, 1:, :-1] + pts[:, :-1, 1:] + pts[:, 1:, 1:]
+                )
+                n_enc = F.normalize(
+                    _sample_enc_3d(enc_normal_zyx, q_mid.reshape(-1, 3)).reshape(m, gh - 1, gw - 1, 3),
+                    dim=-1,
+                    eps=1e-6,
+                )
+                n_qu = nq / nlen.clamp_min(1e-6).unsqueeze(-1)
+                good_q &= (n_qu * n_enc).sum(dim=-1).abs() >= 0.50
+                if enc_band_p is not None:
+                    q_bp = _sample_enc_3d(enc_band_p[None], q_mid.reshape(-1, 3)).reshape(m, gh - 1, gw - 1)
+                    good_q &= q_bp >= 0.08
             keep_q = torch.zeros_like(val)
             keep_q[:, :-1, :-1] |= good_q
             keep_q[:, 1:, :-1] |= good_q
             keep_q[:, :-1, 1:] |= good_q
             keep_q[:, 1:, 1:] |= good_q
-            val = val & keep_q
+            val &= keep_q
             if not val.any():
-                return None
+                return []
 
     lz, ly, lx = pts[..., 0], pts[..., 1], pts[..., 2]
-    gz = oz + lz
-    gy = oy + ly
-    gx = ox + lx
-    keep = (
-        val
-        & (lz >= e0[0])
+    gz, gy, gx = oz + lz, oy + ly, ox + lx
+    val &= (
+        (lz >= e0[0])
         & (lz < e1[0])
         & (ly >= e0[1])
         & (ly < e1[1])
@@ -162,615 +146,135 @@ def extract_tile_mesh_surfels(
         & (gx >= unit_box[2][0])
         & (gx < unit_box[2][1])
     )
-    idx = torch.nonzero(keep, as_tuple=False)
-    if idx.numel() == 0:
-        return None
-    wi = idx[:, 0]
-    rr = idx[:, 1]
-    cc = idx[:, 2]
-    gz_k = gz[wi, rr, cc]
-    gy_k = gy[wi, rr, cc]
-    gx_k = gx[wi, rr, cc]
-    n_k = n_zyx[wi, rr, cc]
-    nx_k, ny_k, nz_k = n_k[:, 2], n_k[:, 1], n_k[:, 0]
-    sc_k = val_prob[wi, rr, cc]
-
-    order = torch.argsort(sc_k, descending=True)
-    wi = wi[order]
-    gz_k, gy_k, gx_k = gz_k[order], gy_k[order], gx_k[order]
-    nx_k, ny_k, nz_k = nx_k[order], ny_k[order], nz_k[order]
-    sc_k = sc_k[order]
-
-    cz = torch.div(gz_k.long(), stride, rounding_mode="floor")
-    cy = torch.div(gy_k.long(), stride, rounding_mode="floor")
-    cx = torch.div(gx_k.long(), stride, rounding_mode="floor")
-    cell_key = (wi.long() << 48) | ((cz & 0xFFFF) << 32) | ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
-    uniq, inv = torch.unique(cell_key, return_inverse=True)
-    dev = sc_k.device
-    first = torch.full((uniq.shape[0],), wi.shape[0], dtype=torch.long, device=dev)
-    first.scatter_reduce_(0, inv, torch.arange(wi.shape[0], device=dev), reduce="amin", include_self=True)
-    sel = first[first < wi.shape[0]]
-    if sel.numel() == 0:
-        return None
-
-    wi_sel = wi[sel]
-    pos = torch.stack((gx_k[sel], gy_k[sel], gz_k[sel]), dim=-1).cpu().numpy().astype(np.float32)
-    nrm_np = torch.stack((nx_k[sel], ny_k[sel], nz_k[sel]), dim=-1).cpu().numpy().astype(np.float32)
-    sc_np = sc_k[sel].cpu().numpy().astype(np.float32)
-    emb_np = emb_m.float()[wi_sel].cpu().numpy().astype(np.float32)
-    ph_np = phi_m.float()[wi_sel].cpu().numpy().astype(np.float32)
-    sheet_np = wi_sel.cpu().numpy().astype(np.int32)
-
-    if mask_l4 is not None:
-        mz, my, mx = mask_l4.shape
-        iz = np.clip(pos[:, 2].astype(np.int64) // 16, 0, mz - 1)
-        iy = np.clip(pos[:, 1].astype(np.int64) // 16, 0, my - 1)
-        ix = np.clip(pos[:, 0].astype(np.int64) // 16, 0, mx - 1)
-        mkeep = mask_l4[iz, iy, ix]
-        if not mkeep.any():
-            return None
-        pos, nrm_np, sc_np, emb_np, ph_np, sheet_np = (
-            pos[mkeep],
-            nrm_np[mkeep],
-            sc_np[mkeep],
-            emb_np[mkeep],
-            ph_np[mkeep],
-            sheet_np[mkeep],
-        )
-
-    acx, acy = axis_center(axis, pos[:, 2])
-    rx = pos[:, 0] - acx
-    ry = pos[:, 1] - acy
-    flip = (nrm_np[:, 0] * rx + nrm_np[:, 1] * ry) < 0.0
-    nrm_np[flip] = -nrm_np[flip]
-    theta = np.arctan2(ry, rx).astype(np.float32)
-    core = (
-        (pos[:, 2] >= core_box[0][0])
-        & (pos[:, 2] < core_box[0][1])
-        & (pos[:, 1] >= core_box[1][0])
-        & (pos[:, 1] < core_box[1][1])
-        & (pos[:, 0] >= core_box[2][0])
-        & (pos[:, 0] < core_box[2][1])
-    )
-    return {
-        "pos": pos,
-        "nrm": nrm_np,
-        "score": sc_np,
-        "theta": theta,
-        "emb": emb_np,
-        "phase": ph_np,
-        "sheet": sheet_np,
-        "core": core,
-    }
-
-
-def _uf_find(parent, x):
-    while parent[x] != x:
-        parent[x] = parent[parent[x]]
-        x = parent[x]
-    return x
-
-
-def build_tile_graph(pos, nrm, theta, emb, phase, core, curl, sheet=None):
-    n = len(pos)
-    if n == 0:
-        return None
-    tree = cKDTree(pos)
-    pairs = tree.query_pairs(18.0 if sheet is not None else 15.0, output_type="ndarray")
-    direct_u = np.empty(0, dtype=np.int32)
-    direct_v = np.empty(0, dtype=np.int32)
-    direct_c = np.empty(0, dtype=np.float32)
-    if len(pairs):
-        u, v = pairs[:, 0], pairs[:, 1]
-        ndot = (nrm[u] * nrm[v]).sum(axis=1)
-        if sheet is not None:
-            ok = (sheet[u] == sheet[v]) & (ndot >= 0.45)
-            if ok.any():
-                direct_u = u[ok].astype(np.int32)
-                direct_v = v[ok].astype(np.int32)
-                direct_c = np.maximum(0.5, ndot[ok]).astype(np.float32)
-        else:
-            cos_e = (emb[u] * emb[v]).sum(axis=1)
-            dphi = np.abs(phase[v] - phase[u])
-            dp = pos[v] - pos[u]
-            nmid = 0.5 * (nrm[u] + nrm[v])
-            dn = np.abs((dp * nmid).sum(axis=1))
-            ok = (cos_e >= 0.55) & (dphi <= 0.35) & (ndot >= 0.55) & (dn <= 4.5)
-            if ok.any():
-                direct_u = u[ok].astype(np.int32)
-                direct_v = v[ok].astype(np.int32)
-                direct_c = cos_e[ok].astype(np.float32)
-
-    parent = list(range(n))
-    tref = theta.astype(np.float64).tolist()
-    tmin = [0.0] * n
-    tmax = [0.0] * n
-    if len(direct_u):
-        ord_e = np.argsort(-direct_c)
-        for idx in ord_e:
-            a = int(direct_u[idx])
-            b = int(direct_v[idx])
-            ra = _uf_find(parent, a)
-            rb = _uf_find(parent, b)
-            if ra == rb:
-                continue
-            shift = _wrap_diff(tref[ra], tref[rb])
-            nlo = min(tmin[ra], shift + tmin[rb])
-            nhi = max(tmax[ra], shift + tmax[rb])
-            if nhi - nlo >= 1.2:
-                continue
-            parent[rb] = ra
-            tmin[ra] = nlo
-            tmax[ra] = nhi
-
-    roots = np.array([_uf_find(parent, i) for i in range(n)], dtype=np.int32)
-    uniq, pid = np.unique(roots, return_inverse=True)
-    npatch = len(uniq)
-    pid = pid.astype(np.int32)
-
-    patch_theta = np.zeros(npatch, dtype=np.float32)
-    patch_size = np.zeros(npatch, dtype=np.int32)
-    patch_emb = np.zeros((npatch, emb.shape[1]), dtype=np.float32)
-    patch_phase = np.zeros(npatch, dtype=np.float32)
-    cos_t = np.cos(theta)
-    sin_t = np.sin(theta)
-    sc = np.bincount(pid, weights=cos_t, minlength=npatch)
-    ss = np.bincount(pid, weights=sin_t, minlength=npatch)
-    patch_theta = np.arctan2(ss, sc).astype(np.float32)
-    core_cnt = np.bincount(pid, weights=core.astype(np.int32), minlength=npatch).astype(np.int32)
-    patch_size = np.maximum(1, core_cnt)
-    np.add.at(patch_emb, pid, emb)
-    enorm = np.linalg.norm(patch_emb, axis=1, keepdims=True)
-    patch_emb /= np.maximum(enorm, 1e-6)
-    order_p = np.argsort(pid)
-    splits = np.searchsorted(pid[order_p], np.arange(npatch + 1))
-    patch_sheet = np.full(npatch, -1, dtype=np.int32)
-    for p in range(npatch):
-        members = order_p[splits[p] : splits[p + 1]]
-        patch_phase[p] = float(np.median(phase[members]))
-        if sheet is not None:
-            patch_sheet[p] = int(sheet[members[0]])
-
-    terms = []
-    if len(direct_u):
-        pa = pid[direct_u]
-        pb = pid[direct_v]
-        diff = pa != pb
-        if diff.any():
-            for a, b, u0, v0, c0 in zip(
-                pa[diff], pb[diff], direct_u[diff], direct_v[diff], direct_c[diff], strict=True
-            ):
-                ta, tb = float(theta[u0]), float(theta[v0])
-                off = curl * (
-                    seam_turns(ta, tb)
-                    + seam_turns(patch_theta[a], ta)
-                    - seam_turns(patch_theta[b], tb)
-                )
-                w = 8.0 * float(c0)
-                terms.append((int(a), int(b), int(off), w, w, 0))
-
-    mutexes = set()
-    ord_acc = defaultdict(lambda: [0, 0.0, 0.0])
-    bridge_acc = defaultdict(lambda: [0, 0.0, 0.0, 0.0])
-    if npatch > 1:
-        su_parts = []
-        sv_parts = []
-        if sheet is not None:
-            p_lists = [order_p[splits[p] : splits[p + 1]] for p in range(npatch)]
-            p_pos = [pos[idx] for idx in p_lists]
-            p_min = np.array([arr.min(axis=0) for arr in p_pos], dtype=np.float32)
-            p_max = np.array([arr.max(axis=0) for arr in p_pos], dtype=np.float32)
-            p_trees = [cKDTree(arr) for arr in p_pos]
-            for pa in range(npatch):
-                for pb in range(pa + 1, npatch):
-                    if np.any(p_min[pa] - p_max[pb] > 48.0) or np.any(p_min[pb] - p_max[pa] > 48.0):
-                        continue
-                    k_b = min(4, len(p_lists[pb]))
-                    dists, nbrs = p_trees[pb].query(p_pos[pa], k=k_b, distance_upper_bound=48.0)
-                    if k_b == 1:
-                        dists = dists[:, None]
-                        nbrs = nbrs[:, None]
-                    ok = np.isfinite(dists) & (nbrs < len(p_lists[pb])) & (dists > 0.5)
-                    if ok.any():
-                        ia = np.broadcast_to(p_lists[pa][:, None], nbrs.shape)[ok]
-                        ib = p_lists[pb][nbrs[ok]]
-                        su_parts.append(ia.astype(np.int32))
-                        sv_parts.append(ib.astype(np.int32))
-        else:
-            k_q = min(16, n)
-            if k_q > 1:
-                dists, nbrs = tree.query(pos, k=k_q, distance_upper_bound=48.0)
-                src = np.repeat(np.arange(n, dtype=np.int32), k_q)
-                dst = nbrs.reshape(-1)
-                dist = dists.reshape(-1)
-                valid = (dst < n) & (dst > src) & np.isfinite(dist) & (dist > 0.5)
-                if valid.any():
-                    su_parts.append(src[valid])
-                    sv_parts.append(dst[valid].astype(np.int32))
-        if su_parts:
-            su = np.concatenate(su_parts)
-            sv = np.concatenate(sv_parts)
-            pu = pid[su]
-            pv = pid[sv]
-            diff = pu != pv
-            if diff.any():
-                su, sv, pu, pv = su[diff], sv[diff], pu[diff], pv[diff]
-                ndot = (nrm[su] * nrm[sv]).sum(axis=1)
-                dp = pos[sv] - pos[su]
-                dn = (dp * nrm[su]).sum(axis=1)
-                lat2 = np.maximum(0.0, (dp * dp).sum(axis=1) - dn * dn)
-                cos_p = (patch_emb[pu] * patch_emb[pv]).sum(axis=1)
-                dph_p = patch_phase[pv] - patch_phase[pu]
-
-                bmask = (
-                    (cos_p >= 0.65)
-                    & (np.abs(dph_p) <= 0.25)
-                    & (ndot >= 0.70)
-                    & (np.abs(dn) <= 3.5)
-                    & (lat2 >= 4.0 * dn * dn)
-                )
-                if bmask.any():
-                    for a, b, u0, v0, c0 in zip(
-                        pu[bmask], pv[bmask], su[bmask], sv[bmask], cos_p[bmask], strict=True
-                    ):
-                        key = (int(a), int(b)) if a < b else (int(b), int(a))
-                        acc = bridge_acc[key]
-                        acc[0] += 1
-                        acc[1] += float(c0)
-                        acc[2] = float(theta[u0] if a < b else theta[v0])
-                        acc[3] = float(theta[v0] if a < b else theta[u0])
-
-                diff_sheet = (
-                    (patch_sheet[pu] != patch_sheet[pv]) if sheet is not None else np.ones(len(pu), dtype=bool)
-                )
-                stacked_geom = diff_sheet & (np.abs(dn) >= 3.5) & (lat2 <= 144.0)
-                omask = (
-                    diff_sheet
-                    & ((cos_p <= 0.30) | (np.abs(dph_p) >= 0.55) | stacked_geom)
-                    & (ndot >= 0.70)
-                    & (np.abs(dn) >= 2.0)
-                    & (np.abs(dn) <= 45.0)
-                    & (lat2 <= 256.0)
-                )
-                if omask.any():
-                    for a, b, d_n, d_ph in zip(
-                        pu[omask], pv[omask], dn[omask], dph_p[omask], strict=True
-                    ):
-                        lo, hi = (int(a), int(b)) if d_n > 0 else (int(b), int(a))
-                        signed_dph = float(d_ph if d_n > 0 else -d_ph)
-                        mutexes.add((lo, hi) if lo < hi else (hi, lo))
-                        acc = ord_acc[(lo, hi)]
-                        acc[0] += 1
-                        acc[1] += abs(float(d_n))
-                        acc[2] += signed_dph
-
-    for (a, b), (cnt, csum, ta, tb) in bridge_acc.items():
-        if cnt < 2:
-            continue
-        off = curl * (
-            seam_turns(ta, tb)
-            + seam_turns(patch_theta[a], ta)
-            - seam_turns(patch_theta[b], tb)
-        )
-        w = 3.0 * csum
-        terms.append((a, b, int(off), w, w, 1))
-
-    pos_votes = 0
-    neg_votes = 0
-    for (lo, hi), (cnt, dsum, psum) in ord_acc.items():
-        if cnt < 2:
-            continue
-        pm = psum / cnt
-        if abs(pm) >= 0.55:
-            if pm > 0:
-                pos_votes += cnt
-            else:
-                neg_votes += cnt
-    tot_votes = pos_votes + neg_votes
-    consensus = max(pos_votes, neg_votes) / tot_votes if tot_votes else 0.0
-    sign_t = 1.0 if pos_votes >= neg_votes else -1.0
-
-    for (lo, hi), (cnt, dsum, psum) in ord_acc.items():
-        if cnt < 2:
-            continue
-        sp = sign_t * (psum / cnt)
-        if consensus >= 0.75 and sp >= 0.55 and abs(sp - round(sp)) <= 0.30:
-            k_step = max(1, min(8, int(round(sp))))
-            w_dn = 5.0 * cnt
-            w_up = 3.0 * cnt
-        else:
-            k_step = 1
-            w_dn = 4.5 * cnt
-            w_up = 0.35 * w_dn
-        off = curl * seam_turns(patch_theta[lo], patch_theta[hi]) + k_step
-        terms.append((lo, hi, int(off), w_up, w_dn, 3))
-
-    return pid, patch_theta, patch_size, terms, list(mutexes)
-
-
-def match_overlap(a, b, patch_theta, curl):
-    if len(a["pos"]) == 0 or len(b["pos"]) == 0:
+    if not val.any():
         return []
-    tree = cKDTree(b["pos"])
-    k = min(4, len(b["pos"]))
-    dists, idx = tree.query(a["pos"], k=k, distance_upper_bound=8.0)
-    if k == 1:
-        dists = dists[:, None]
-        idx = idx[:, None]
-    valid = np.isfinite(dists) & (idx < len(b["pos"]))
-    if not valid.any():
-        return []
-    na = len(a["pos"])
-    ia_all = np.broadcast_to(np.arange(na, dtype=np.int32)[:, None], idx.shape)[valid]
-    ib_all = idx[valid].astype(np.int32)
-    ndot = (a["nrm"][ia_all] * b["nrm"][ib_all]).sum(axis=1)
-    dp = b["pos"][ib_all] - a["pos"][ia_all]
-    dn = np.abs((dp * a["nrm"][ia_all]).sum(axis=1))
-    lat2 = np.maximum(0.0, (dp * dp).sum(axis=1) - dn * dn)
-    keep = (ndot >= 0.72) & (dn <= 2.2) & (lat2 <= 64.0)
-    if not keep.any():
-        return []
-    ia_k, ib_k = ia_all[keep], ib_all[keep]
-    cost = dn[keep] * dn[keep] + 0.05 * lat2[keep]
-    ord_c = np.lexsort((cost, ia_k))
-    ia_s, ib_s = ia_k[ord_c], ib_k[ord_c]
-    first = np.ones(len(ia_s), dtype=bool)
-    first[1:] = ia_s[1:] != ia_s[:-1]
-    ia, ib = ia_s[first], ib_s[first]
-    acc = defaultdict(lambda: [0, 0.0, 0.0])
-    for u, v in zip(ia, ib, strict=True):
-        pa = int(a["gpatch"][u])
-        pb = int(b["gpatch"][v])
-        if pa == pb:
-            continue
-        ta, tb = float(a["theta"][u]), float(b["theta"][v])
-        off = curl * (
-            seam_turns(ta, tb)
-            + seam_turns(patch_theta[pa], ta)
-            - seam_turns(patch_theta[pb], tb)
-        )
-        key = (pa, pb, int(off)) if pa < pb else (pb, pa, int(-off))
-        acc[key][0] += 1
+
+    pts_xyz_all = torch.stack((gx, gy, gz), dim=-1).cpu().numpy().astype(np.float32)
+    pts_loc_all = pts.cpu().numpy().astype(np.float32)
+    prob_all = val_prob.cpu().numpy().astype(np.float32)
+    val_all = val.cpu().numpy()
+    phi_all = phi_m.float().cpu().numpy().astype(np.float32)
+    emb_all = emb_m.float().cpu().numpy().astype(np.float32)
+
+    win_2d = make_blend_window(gh, power=2.0)
+    int_lo = [oz > unit_box[0][0], oy > unit_box[1][0], ox > unit_box[2][0]]
+    int_hi = [oz + Tz < unit_box[0][1], oy + Ty < unit_box[1][1], ox + Tx < unit_box[2][1]]
+
     out = []
-    for (pa, pb, off), (cnt, _, _) in acc.items():
-        w = 10.0 * cnt
-        out.append((pa, pb, off, w, w, 0))
+    for wi in range(m):
+        v = val_all[wi].copy()
+        if not v.any():
+            continue
+        pxyz = pts_xyz_all[wi]
+        if mask_l4 is not None:
+            mz, my, mx = mask_l4.shape
+            iz = np.clip(pxyz[:, :, 2].astype(np.int64) // 16, 0, mz - 1)
+            iy = np.clip(pxyz[:, :, 1].astype(np.int64) // 16, 0, my - 1)
+            ix = np.clip(pxyz[:, :, 0].astype(np.int64) // 16, 0, mx - 1)
+            v &= mask_l4[iz, iy, ix]
+            if not v.any():
+                continue
+        ploc = pts_loc_all[wi]
+        d_wall = np.full((gh, gw), 12.0, dtype=np.float32)
+        for ax in range(3):
+            if int_lo[ax]:
+                d_wall = np.minimum(d_wall, ploc[:, :, ax] - float(e0[ax]))
+            if int_hi[ax]:
+                d_wall = np.minimum(d_wall, float(e1[ax]) - ploc[:, :, ax])
+        t_wall = np.clip(d_wall / 12.0, 0.0, 1.0)
+        w_cube = np.maximum(0.5 - 0.5 * np.cos(np.pi * t_wall), 0.05).astype(np.float32)
+        w_base = (win_2d * np.clip(prob_all[wi], 0.05, 1.0) * w_cube).astype(np.float32)
+
+        lab, n_cc = ndi.label(v)
+        for cc_id in range(1, n_cc + 1):
+            cm = lab == cc_id
+            if int(cm.sum()) < min_verts:
+                continue
+            wt = np.where(cm, w_base, 0.0).astype(np.float32)
+            p_clean = np.where(cm[:, :, None], pxyz, 0.0).astype(np.float32)
+            p_ori, w_ori = orient_patch_grid(p_clean, wt, axis, curl)
+            out.append(
+                {
+                    "pts": p_ori,
+                    "weight": w_ori,
+                    "phi_m": float(phi_all[wi]),
+                    "emb_m": emb_all[wi],
+                }
+            )
     return out
 
 
-def solve_unit_graph(
-    lib_path,
-    surfels,
-    patch_theta,
-    patch_size,
-    terms,
-    mutexes,
-    curl,
-    min_nodes,
-    min_votes,
-    use_cuda_flow,
-    save_graph_dir,
-    out_dir,
-    sample,
-    scan,
-    voxel_um,
-    stride=STRIDE,
-):
-    lib = ct.CDLL(str(Path(lib_path).resolve()))
-    lib.hx_wsm_solve.argtypes = [
-        ct.c_int64,
-        ct.c_void_p,
-        ct.c_int32,
-        ct.c_void_p,
-        ct.c_void_p,
-        ct.c_int64,
-        ct.c_void_p,
-        ct.c_void_p,
-        ct.c_void_p,
-        ct.c_void_p,
-        ct.c_void_p,
-        ct.c_void_p,
-        ct.c_int64,
-        ct.c_void_p,
-        ct.c_void_p,
-        ct.c_int32,
-        ct.c_int32,
-        ct.c_int32,
-        ct.c_int32,
-        ct.c_char_p,
-        ct.c_char_p,
-        ct.c_char_p,
-        ct.c_char_p,
-        ct.c_double,
-        ct.c_int32,
-    ]
-    lib.hx_wsm_solve.restype = ct.c_int
-
-    s_arr = np.ascontiguousarray(surfels, dtype=SURFEL_DTYPE)
-    pt = np.ascontiguousarray(patch_theta, dtype=np.float32)
-    ps = np.ascontiguousarray(patch_size, dtype=np.int32)
-    nt = len(terms)
-    if nt:
-        tp = np.ascontiguousarray([t[0] for t in terms], dtype=np.int32)
-        tq = np.ascontiguousarray([t[1] for t in terms], dtype=np.int32)
-        tk = np.ascontiguousarray([t[2] for t in terms], dtype=np.int32)
-        tup = np.ascontiguousarray([t[3] for t in terms], dtype=np.float32)
-        tdn = np.ascontiguousarray([t[4] for t in terms], dtype=np.float32)
-        tkind = np.ascontiguousarray([t[5] for t in terms], dtype=np.int8)
-    else:
-        tp = tq = tk = np.empty(1, dtype=np.int32)
-        tup = tdn = np.empty(1, dtype=np.float32)
-        tkind = np.empty(1, dtype=np.int8)
-    nm = len(mutexes)
-    if nm:
-        ma = np.ascontiguousarray([m[0] for m in mutexes], dtype=np.int32)
-        mb = np.ascontiguousarray([m[1] for m in mutexes], dtype=np.int32)
-    else:
-        ma = mb = np.empty(1, dtype=np.int32)
-
-    rc = lib.hx_wsm_solve(
-        len(s_arr),
-        s_arr.ctypes.data,
-        len(pt),
-        pt.ctypes.data,
-        ps.ctypes.data,
-        nt,
-        tp.ctypes.data,
-        tq.ctypes.data,
-        tk.ctypes.data,
-        tup.ctypes.data,
-        tdn.ctypes.data,
-        tkind.ctypes.data,
-        nm,
-        ma.ctypes.data,
-        mb.ctypes.data,
-        int(curl),
-        int(min_nodes),
-        int(min_votes),
-        1 if use_cuda_flow else 0,
-        os.fsencode(str(save_graph_dir)),
-        os.fsencode(str(out_dir)),
-        sample.encode(),
-        scan.encode(),
-        float(voxel_um),
-        int(stride),
-    )
-    if rc != 0:
-        raise RuntimeError(f"hx_wsm_solve returned {rc}")
-
-
-def trace_unit_tiles(
-    tile_iter,
-    unit_box,
-    axis_starts,
-    axis,
-    mask_l4,
-    curl,
-    lib_path,
-    save_graph_dir,
-    out_dir,
-    sample,
-    scan,
-    voxel_um,
-    min_nodes=200,
-    min_votes=5,
-    use_cuda_flow=True,
-):
-    surf_chunks = []
-    all_ptheta = []
-    all_psize = []
-    all_terms = []
-    all_mutex = []
-    overlaps = {}
-    patch_offset = 0
-    z_order = {z: i for i, z in enumerate(axis_starts[0])}
-    y_order = {y: i for i, y in enumerate(axis_starts[1])}
-    x_order = {x: i for i, x in enumerate(axis_starts[2])}
-
-    for tile_box, pts_zyx, valid_logits, phi_m, emb_m, frame_zyx in tile_iter:
+def save_unit_meshes(tile_iter, unit_box, axis, mask_l4, curl, mesh_path, record_path, meta):
+    t0 = time.monotonic()
+    pts_list = []
+    w_list = []
+    phi_list = []
+    emb_list = []
+    tid_list = []
+    n_tiles = 0
+    for tid, item in enumerate(tile_iter):
+        n_tiles += 1
+        tile_box, pts_zyx, valid_logits, phi_m, emb_m = item[:5]
+        enc_n = item[5] if len(item) > 5 else None
+        enc_b = item[6] if len(item) > 6 else None
         origin = tuple(lo for lo, _ in tile_box)
         tile_shape = tuple(hi - lo for lo, hi in tile_box)
-        core_box = tile_core_box(tile_box, axis_starts, TILE, unit_box)
-        zi, yi, xi = z_order[origin[0]], y_order[origin[1]], x_order[origin[2]]
-
-        ext = extract_tile_mesh_surfels(
+        extracted = extract_tile_meshes(
             pts_zyx,
             valid_logits,
             phi_m,
             emb_m,
-            frame_zyx,
             origin,
             tile_shape,
             unit_box,
-            core_box,
             axis,
             mask_l4,
-            STRIDE,
+            curl,
+            enc_normal_zyx=enc_n,
+            enc_band_p=enc_b,
         )
-        del pts_zyx, valid_logits, phi_m, emb_m, frame_zyx
-        if ext is None:
-            continue
-        g = build_tile_graph(
-            ext["pos"], ext["nrm"], ext["theta"], ext["emb"], ext["phase"], ext["core"], curl, ext["sheet"]
-        )
-        if g is None:
-            continue
-        pid, ptheta, psize, terms, mutexes = g
-        gpid = pid + patch_offset
-        all_ptheta.extend(ptheta.tolist())
-        all_psize.extend(psize.tolist())
-        for p, q, k, up, dn, kind in terms:
-            all_terms.append((p + patch_offset, q + patch_offset, k, up, dn, kind))
-        for a, b in mutexes:
-            all_mutex.append((a + patch_offset, b + patch_offset))
-        patch_offset += len(ptheta)
+        del pts_zyx, valid_logits, phi_m, emb_m, enc_n, enc_b
+        for patch in extracted:
+            pts_list.append(patch["pts"])
+            w_list.append(patch["weight"])
+            phi_list.append(patch["phi_m"])
+            emb_list.append(patch["emb_m"])
+            tid_list.append(tid)
 
-        core_mask = ext["core"]
-        if core_mask.any():
-            m = int(core_mask.sum())
-            arr = np.zeros(m, dtype=SURFEL_DTYPE)
-            cp = ext["pos"][core_mask]
-            cn = ext["nrm"][core_mask]
-            cth = ext["theta"][core_mask]
-            arr["x"] = cp[:, 0]
-            arr["y"] = cp[:, 1]
-            arr["z"] = cp[:, 2]
-            arr["nx"] = cn[:, 0]
-            arr["ny"] = cn[:, 1]
-            arr["nz"] = cn[:, 2]
-            arr["score"] = ext["score"][core_mask]
-            arr["cos_w"] = np.cos(cth)
-            arr["sin_w"] = np.sin(cth)
-            arr["theta"] = cth
-            arr["count"] = 1
-            arr["patch"] = gpid[core_mask]
-            surf_chunks.append(arr)
+    if pts_list:
+        pts_arr = np.stack(pts_list, axis=0).astype(np.float32)
+        w_arr = np.stack(w_list, axis=0).astype(np.float16)
+        phi_arr = np.asarray(phi_list, dtype=np.float32)
+        emb_arr = np.stack(emb_list, axis=0).astype(np.float16)
+        tid_arr = np.asarray(tid_list, dtype=np.int32)
+    else:
+        pts_arr = np.empty((0, 49, 49, 3), dtype=np.float32)
+        w_arr = np.empty((0, 49, 49), dtype=np.float16)
+        phi_arr = np.empty((0,), dtype=np.float32)
+        emb_arr = np.empty((0, 32), dtype=np.float16)
+        tid_arr = np.empty((0,), dtype=np.int32)
 
-        ov_mask = (
-            (ext["pos"][:, 2] < core_box[0][0] + 16)
-            | (ext["pos"][:, 2] >= core_box[0][1] - 16)
-            | (ext["pos"][:, 1] < core_box[1][0] + 16)
-            | (ext["pos"][:, 1] >= core_box[1][1] - 16)
-            | (ext["pos"][:, 0] < core_box[2][0] + 16)
-            | (ext["pos"][:, 0] >= core_box[2][1] - 16)
-        )
-        cur_ov = {
-            "pos": ext["pos"][ov_mask],
-            "nrm": ext["nrm"][ov_mask],
-            "theta": ext["theta"][ov_mask],
-            "gpatch": gpid[ov_mask],
-        }
-        if overlaps:
-            for dz in (-1, 0, 1):
-                for dy in (-1, 0, 1):
-                    for dx in (-1, 0, 1):
-                        nb = overlaps.get((zi + dz, yi + dy, xi + dx))
-                        if nb is not None:
-                            all_terms.extend(match_overlap(nb, cur_ov, all_ptheta, curl))
-        overlaps[(zi, yi, xi)] = cur_ov
-        overlaps = {k: v for k, v in overlaps.items() if k[0] >= zi - 1}
-
-    surfels = np.concatenate(surf_chunks) if surf_chunks else np.empty(0, dtype=SURFEL_DTYPE)
-    ptheta_all = np.asarray(all_ptheta, dtype=np.float32)
-    psize_all = np.asarray(all_psize, dtype=np.int32)
-    solve_unit_graph(
-        lib_path,
-        surfels,
-        ptheta_all,
-        psize_all,
-        all_terms,
-        all_mutex,
-        curl,
-        min_nodes,
-        min_votes,
-        use_cuda_flow,
-        save_graph_dir,
-        out_dir,
-        sample,
-        scan,
-        voxel_um,
-        STRIDE,
+    mesh_path = Path(mesh_path)
+    mesh_path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(
+        mesh_path,
+        pts=pts_arr,
+        weight=w_arr,
+        phi_m=phi_arr,
+        emb_m=emb_arr,
+        tile_id=tid_arr,
     )
+    record = dict(meta)
+    record.update(
+        tiles=n_tiles,
+        patches=len(pts_list),
+        stride=5,
+        seconds=time.monotonic() - t0,
+    )
+    record_path = Path(record_path)
+    record_path.parent.mkdir(parents=True, exist_ok=True)
+    record_path.write_text(json.dumps(record, indent=2) + "\n")
+    print(f"wsm: {n_tiles} tiles -> {len(pts_list)} meshes ({time.monotonic() - t0:.2f}s)", flush=True)
 
 
 def _pad8(arr):
@@ -798,7 +302,6 @@ def run(args):
     chosen = [u for u in units if u["name"] in names]
 
     bins = HERE.parents[1] / "runtime" / "bin"
-    native = bins / "libunroll-stream.so"
     ctlib = bins / "libatlas-ct.so"
     weights = resolve_weights(args.weights, fetch=True)
     mask_path = args.work / "papyrus_mask_L4.npy"
@@ -807,22 +310,22 @@ def run(args):
     ct_src = cfg.get("ct_url") or ct_url(library_root() / "catalog" / "metadata.json", cfg)
     signature = digest(
         [
-            native,
             ctlib,
             Path(__file__),
             HERE.parent / "wsm_model.py",
             HERE.parent / "wsm_weights.py",
+            HERE.parent / "wsm_mesh.py",
             HERE.parent / "atlas_plan.py",
             mask_path,
             args.work / "axis.json",
         ],
-        ["wsm-full-mesh", ct_src, weights.name, TILE, STEP, cfg, units],
+        ["wsm-direct-mesh", ct_src, weights.name, TILE, STEP, cfg, units],
     )
     pending = []
     for unit in chosen:
         record = args.set_dir / "units" / unit["name"] / "record.json"
-        graph = args.set_dir / "graphs" / unit["name"] / "surfels.bin"
-        if record.exists() and graph_size_ok(graph):
+        mesh_file = args.set_dir / "meshes" / f"{unit['name']}.npz"
+        if record.exists() and mesh_file.is_file() and mesh_file.stat().st_size > 0:
             try:
                 if json.loads(record.read_text()).get("prediction_method") == signature:
                     continue
@@ -863,7 +366,7 @@ def run(args):
                 )
                 if masked(mask, key):
                     keys.append(key)
-            unit_tiles.append((starts, keys))
+            unit_tiles.append(keys)
             all_keys.extend(keys)
         scan.plan(all_keys, mask)
 
@@ -879,7 +382,7 @@ def run(args):
             return valid, torch.from_numpy(arr).pin_memory()
 
         with torch.inference_mode():
-            for unit, box, (starts, keys) in zip(pending, boxes, unit_tiles, strict=True):
+            for unit, box, keys in zip(pending, boxes, unit_tiles, strict=True):
                 name = unit["name"]
                 log = args.set_dir / "logs" / f"{name}.trace.log"
                 log.parent.mkdir(parents=True, exist_ok=True)
@@ -897,7 +400,7 @@ def run(args):
                 if cur:
                     groups.append(cur)
 
-                def tile_stream():
+                def tile_stream(groups=groups):
                     ahead = 6
                     futs = deque(pool.submit(fetch_batch, g) for g in groups[:ahead])
                     for i, _ in enumerate(groups):
@@ -927,49 +430,46 @@ def run(args):
                                         band_thresh=0.30,
                                         residual_pass=True,
                                     )
-                                del enc_j
                                 if inf["pred"] is not None:
                                     pred = inf["pred"]
-                                    frames = torch.stack([w["frame_zyx"] for w in inf["windings"]], dim=0)
                                     yield (
                                         key,
                                         pred["pts_33"],
                                         pred["valid_33"],
                                         pred["phi_m"],
                                         pred["emb_m"],
-                                        frames,
+                                        enc_j["normal_zyx"][0],
+                                        enc_j["band_p"][0, 0],
                                     )
-                                del inf
+                                del enc_j, inf
                         del inp, enc
 
                 with tempfile.TemporaryDirectory(dir=args.set_dir) as tmp:
                     stage = Path(tmp)
+                    meta = {
+                        "sample": cfg["scroll"],
+                        "volume": cfg["scan"],
+                        "voxel_um": float(cfg["voxel_um"]),
+                        "chirality": int(cfg["curl"]),
+                        "prediction_method": signature,
+                    }
                     with native_log(log):
-                        trace_unit_tiles(
+                        save_unit_meshes(
                             tile_stream(),
                             box,
-                            starts,
                             axis,
                             mask,
                             int(cfg["curl"]),
-                            native,
-                            stage,
-                            stage,
-                            cfg["scroll"],
-                            cfg["scan"],
-                            float(cfg["voxel_um"]),
+                            stage / "meshes.npz",
+                            stage / "record.json",
+                            meta,
                         )
-                    if not graph_size_ok(stage / "surfels.bin"):
-                        raise ValueError(f"incomplete graph for {name}")
-                    record = json.loads((stage / "record.json").read_text())
-                    record["prediction_method"] = signature
-                    (stage / "record.json").write_text(json.dumps(record) + "\n")
                     dest = args.set_dir / "units" / name
-                    graph = args.set_dir / "graphs" / name
+                    meshes = args.set_dir / "meshes"
                     dest.mkdir(parents=True, exist_ok=True)
-                    graph.mkdir(parents=True, exist_ok=True)
+                    meshes.mkdir(parents=True, exist_ok=True)
                     (dest / "record.json").unlink(missing_ok=True)
-                    (stage / "surfels.bin").replace(graph / "surfels.bin")
+                    (stage / "meshes.npz").replace(meshes / f"{name}.npz")
                     (stage / "record.json").replace(dest / "record.json")
                 print(
                     f"{name} {time.monotonic() - start:.2f}s tiles {len(keys)} CT chunks {scan.fetched}",

@@ -2,14 +2,11 @@
 set -eu
 
 here=$(pwd)
-if [ ! -x runtime/bin/libunroll-stream.so ] || [ ! -x runtime/bin/unroll-stitch ]; then
-    unroll/build.sh >/dev/null
-fi
+unroll/build.sh >/dev/null
 
 python3 - "$here" <<'PY'
 import json
 import math
-import struct
 import subprocess
 import sys
 import tempfile
@@ -17,6 +14,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from PIL import Image
 
 hx = Path(sys.argv[1])
 sys.path.insert(0, str(hx / "unroll"))
@@ -24,8 +22,8 @@ sys.path.insert(0, str(hx / "unroll" / "wsm_cuda"))
 
 from atlas_plan import positions
 from plan import ct_scroll_mask
-from stream import SURFEL_DTYPE, TILE, STEP, trace_unit_tiles
-from trace_stream import graph_size_ok
+from stream import STEP, TILE, save_unit_meshes
+from wsm_mesh import STRIDE, stitch_mesh_archives
 from wsm_model import AtlasSurfaceModel, canonical_frame_torch, load_wsm
 from wsm_weights import export_checkpoint, has_mesh_weights, load_safetensors, save_safetensors
 
@@ -87,8 +85,6 @@ with tempfile.TemporaryDirectory() as td:
     axis_file = tmp / "axis.json"
     axis_file.write_text(json.dumps(axis_pts.tolist()))
     mask_l4 = np.ones((32, 16, 16), dtype=bool)
-    mask_u8 = tmp / "mask.u8"
-    mask_l4.astype(np.uint8).tofile(mask_u8)
 
     radii = (52.0, 58.0, 82.0)
     rng = np.random.default_rng(7)
@@ -110,18 +106,20 @@ with tempfile.TemporaryDirectory() as td:
         val_list = []
         phi_list = []
         emb_list = []
-        nrm_list = []
         z_lin = np.linspace(0.0, float(Tz - 1), G, dtype=np.float32)
-        a_lin = np.linspace(-math.pi, math.pi, G, dtype=np.float32)
-        zz, aa = np.meshgrid(z_lin, a_lin, indexing="ij")
         for wi, rad in enumerate(radii):
-            gx = 112.0 + rad * np.cos(aa)
-            gy = 112.0 + rad * np.sin(aa)
+            arc_step = 5.0 / rad
+            a_center = float(math.atan2((0.5 * (y0 + y1)) - 112.0, (0.5 * (x0 + x1)) - 112.0))
+            a_lin = a_center + (np.arange(G, dtype=np.float32) - 0.5 * (G - 1)) * arc_step
+            zz, aa = np.meshgrid(z_lin, a_lin, indexing="ij")
+            ang = np.arctan2(np.sin(aa), np.cos(aa))
+            gx = 112.0 + rad * np.cos(ang)
+            gy = 112.0 + rad * np.sin(ang)
             gz = z0 + zz
             lx = gx - x0
             ly = gy - y0
             lz = zz
-            open_cut = np.abs(aa) < 0.45
+            open_cut = np.abs(ang) < 0.45
             valid = (
                 (~open_cut)
                 & (lx >= -2.0)
@@ -130,18 +128,22 @@ with tempfile.TemporaryDirectory() as td:
                 & (ly <= Ty + 1.0)
             )
             if wi == 1:
-                gap = (aa > 1.2) & (aa < 1.5) & (gz >= 40.0) & (gz <= 80.0)
+                gap = (ang > 1.2) & (ang < 1.5) & (gz >= 40.0) & (gz <= 80.0)
                 valid &= ~gap
-            if not valid.any():
+            if int(valid.sum()) < 24:
                 continue
             pts = np.stack((lz, ly, lx), axis=-1).astype(np.float32)
             logits = np.where(valid, 4.0, -4.0).astype(np.float32)
+            if tile_idx % 3 == 1:
+                pts = pts.transpose(1, 0, 2)
+                logits = logits.T
+            if tile_idx % 2 == 1:
+                pts = pts[::-1, ::-1].copy()
+                logits = logits[::-1, ::-1].copy()
             pts_list.append(pts)
             val_list.append(logits)
             phi_list.append(ph_off + flip_s * float(wi))
             emb_list.append(q @ base_emb[wi])
-            a_med = float(np.arctan2(np.sin(aa[valid]).mean(), np.cos(aa[valid]).mean()))
-            nrm_list.append([0.0, math.sin(a_med), math.cos(a_med)])
 
         if not pts_list:
             return (
@@ -149,22 +151,19 @@ with tempfile.TemporaryDirectory() as td:
                 torch.empty((0, G, G), dtype=torch.float32),
                 torch.empty((0,), dtype=torch.float32),
                 torch.empty((0, 32), dtype=torch.float32),
-                torch.empty((0, 3, 3), dtype=torch.float32),
             )
-        frames = canonical_frame_torch(torch.tensor(nrm_list, dtype=torch.float32))
         return (
             torch.from_numpy(np.stack(pts_list, axis=0)),
             torch.from_numpy(np.stack(val_list, axis=0)),
             torch.tensor(phi_list, dtype=torch.float32),
             torch.from_numpy(np.stack(emb_list, axis=0)),
-            frames,
         )
 
-    lib_path = hx / "runtime" / "bin" / "libunroll-stream.so"
     units = [
         ("unit_0", ((0, 224), (0, 224), (0, 224))),
         ("unit_1", ((128, 352), (0, 224), (0, 224))),
     ]
+    mesh_files = []
     for uname, ubox in units:
         starts = [positions(lo, hi, TILE, STEP) for lo, hi in ubox]
         keys = [
@@ -183,80 +182,120 @@ with tempfile.TemporaryDirectory() as td:
             for idx, k in enumerate(ks):
                 yield (k, *synth_tile(k, idx))
 
-        gdir = tmp / "graphs" / uname
-        udir = tmp / "units" / uname
-        trace_unit_tiles(
+        mfile = tmp / "meshes" / f"{uname}.npz"
+        rfile = tmp / "units" / uname / "record.json"
+        save_unit_meshes(
             tstream(),
             ubox,
-            starts,
             axis_pts,
             mask_l4,
             1,
-            lib_path,
-            gdir,
-            udir,
-            "SYN",
-            "SCAN",
-            9.362,
-            min_nodes=20,
-            min_votes=4,
-            use_cuda_flow=False,
+            mfile,
+            rfile,
+            {"sample": "SYN", "volume": "SCAN", "voxel_um": 9.362, "chirality": 1},
         )
-        sb = gdir / "surfels.bin"
-        assert graph_size_ok(sb), f"bad graph size {sb}"
-        raw = sb.read_bytes()
-        nsurf, npieces = struct.unpack_from("=qq", raw, 0)
-        assert nsurf > 500 and npieces >= 3, f"got {nsurf} surfels, {npieces} pieces"
-        sarr = np.frombuffer(raw, dtype=SURFEL_DTYPE, count=nsurf, offset=16)
-        parr = np.frombuffer(raw, dtype="<i4", count=nsurf, offset=16 + nsurf * 60)
+        mesh_files.append(mfile)
 
-        r_s = np.hypot(sarr["x"] - 112.0, sarr["y"] - 112.0)
-        wrap_id = np.argmin(np.abs(r_s[:, None] - np.array(radii)[None, :]), axis=1)
-        w_cont = sarr["winding"].astype(np.float64) + sarr["theta"].astype(np.float64) / (2.0 * math.pi)
-        w_med = [float(np.median(w_cont[wrap_id == wi])) for wi in range(3)]
-        assert abs((w_med[1] - w_med[0]) - 1.0) < 0.15, f"touching wraps misordered: {w_med}"
-        assert abs((w_med[2] - w_med[0]) - 2.0) < 0.15, f"multi-wrap jump failed: {w_med}"
-        p_sets = [set(parr[(wrap_id == wi) & (parr >= 0)].tolist()) for wi in range(3)]
-        assert p_sets[0] and p_sets[1] and p_sets[2], f"missing wrap pieces: {p_sets}"
-        assert p_sets[0].isdisjoint(p_sets[1]), f"touching wraps merged: {p_sets}"
-        assert p_sets[1].isdisjoint(p_sets[2]), f"outer wrap merged: {p_sets}"
+    pieces_dir = tmp / "pieces"
+    lib_path = hx / "runtime" / "bin" / "libunroll-stream.so"
+    rec = stitch_mesh_archives(
+        mesh_files,
+        axis_pts,
+        1,
+        "SYN",
+        "SCAN",
+        9.362,
+        lib_path,
+        pieces_dir,
+        min_cells=40,
+        min_votes=4,
+    )
+    assert rec["stride"] == STRIDE == 5
+    assert rec["piece_count"] >= 3, f"expected >= 3 pieces, got {rec}"
 
-    stitched = tmp / "stitched"
+    wrap_w = {0: [], 1: [], 2: []}
+    wrap_pieces = {0: set(), 1: set(), 2: set()}
+    for pmeta in rec["pieces"]:
+        assert pmeta["stride"] == 5.0
+        pdir = pieces_dir / pmeta["uuid"]
+        px = np.array(Image.open(pdir / "x.tif"), dtype=np.float32)
+        py = np.array(Image.open(pdir / "y.tif"), dtype=np.float32)
+        phi = np.array(Image.open(pdir / "phi.tif"), dtype=np.float32)
+        valid = np.isfinite(phi)
+        assert valid.any()
+        r_vals = np.hypot(px[valid] - 112.0, py[valid] - 112.0)
+        wid = int(np.argmin(np.abs(float(np.median(r_vals)) - np.array(radii))))
+        assert float(np.median(np.abs(r_vals - radii[wid]))) < 0.75, f"bad radius fit on wrap {wid}"
+        wrap_w[wid].append(float(np.median(phi[valid])) / (2.0 * math.pi))
+        wrap_pieces[wid].add(pmeta["uuid"])
+
+    assert all(wrap_w[i] for i in range(3)), f"missing wraps: {wrap_w}"
+    w_med = [float(np.median(wrap_w[i])) for i in range(3)]
+    assert abs((w_med[1] - w_med[0]) - 1.0) < 0.25, f"touching wraps misordered: {w_med}"
+    assert abs((w_med[2] - w_med[0]) - 2.0) < 0.25, f"multi-wrap jump failed: {w_med}"
+    assert wrap_pieces[0].isdisjoint(wrap_pieces[1]) and wrap_pieces[1].isdisjoint(wrap_pieces[2])
+
+    layout_dir = tmp / "layout_native"
     subprocess.check_call(
         [
-            str(hx / "runtime" / "bin" / "unroll-stitch"),
-            "--unit",
-            f"{tmp / 'graphs' / 'unit_0'}:0:224",
-            "--unit",
-            f"{tmp / 'graphs' / 'unit_1'}:128:352",
+            str(hx / "runtime" / "bin" / "unroll-layout"),
+            "--pieces",
+            str(pieces_dir),
+            "--out",
+            str(layout_dir),
             "--axis",
             str(axis_file),
-            "--mask",
-            str(mask_u8),
-            "--mask-dims",
-            "32,16,16",
-            "--sample",
-            "SYN",
-            "--scan",
-            "SCAN",
-            "--curl",
-            "1",
-            "--stride",
-            "8",
-            "--voxel",
-            "9.362",
-            "--min-nodes",
-            "20",
-            "--neighbours",
-            "4",
-            "--neighbours-trust",
-            "--out",
-            str(stitched),
+            "--consensus-rounds",
+            "2",
+            "--consensus-min",
+            "2.5",
+            "--consensus-frac",
+            "0",
+            "--joint-radius",
+            "48",
+            "--joint-contacts",
+            "10",
+            "--pack-mm",
+            "60",
+            "--pack-tolerance",
+            "0.2",
         ],
         stdout=subprocess.DEVNULL,
     )
-    rec = json.loads((stitched / "record.json").read_text())
-    assert len(rec["pieces"]) >= 3, f"stitch emitted too few pieces: {rec}"
+    lstats = json.loads((layout_dir / "layout_stats.json").read_text())
+    assert lstats["pieces"] >= 3 and lstats["area_cm2"] > 0.0, f"bad native layout: {lstats}"
+
+    layout_py_dir = tmp / "layout_py"
+    subprocess.check_call(
+        [
+            sys.executable,
+            "-I",
+            str(hx / "unroll" / "layout.py"),
+            "--pieces",
+            str(pieces_dir),
+            "--out",
+            str(layout_py_dir),
+            "--axis",
+            str(axis_file),
+            "--consensus-rounds",
+            "2",
+            "--consensus-min",
+            "2.5",
+            "--consensus-frac",
+            "0",
+            "--joint-radius",
+            "48",
+            "--joint-contacts",
+            "10",
+            "--pack-mm",
+            "60",
+            "--pack-tolerance",
+            "0.2",
+        ],
+        stdout=subprocess.DEVNULL,
+    )
+    pstats = json.loads((layout_py_dir / "layout_stats.json").read_text())
+    assert pstats["pieces"] == lstats["pieces"], f"layout mismatch: {pstats} vs {lstats}"
 
 print("wsm golden passed")
 PY

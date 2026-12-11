@@ -5,7 +5,7 @@ Trace 1.6 selects the surface with `./run.sh unwrap --mode wsm|m7`. `wsm` is the
 | Mode | Surface | Layout |
 | --- | --- | --- |
 | `m7` | Published m7 probabilities or native m7 inference from CT | Stitched slab graphs, one papyrus strip |
-| `wsm` | Windings Segmentation Model (dense winding heads + learned 49×49 mesh decoder) on Linux CUDA | Stitched slab graphs, one papyrus strip |
+| `wsm` | Windings Segmentation Model (dense winding heads + learned 49×49 mesh decoder) on Linux CUDA | Direct UV-stitched 5-voxel `tifxyz` pieces, one papyrus strip |
 
 Both modes share the same Trace stages and output layout. Fetch WSM weights with `./run.sh weights fetch wsm`.
 
@@ -130,7 +130,7 @@ Common tunable flags: `stitch --bridge N` (default `3` grid cells = 24 voxels), 
 | `trace.c`, `trace_apple/`, `trace_cuda/` | Tiled crest extraction and slab graphs. |
 | `stitch.c`, `stitch_apple/`, `stitch_cuda/` | Inter-slab matching, winding reconciliation and surface emission. |
 | `m7_apple/`, `m7_cuda/` | Native m7 inference backends. |
-| `wsm_weights.py`, `wsm_model.py`, `wsm_cuda/` | WSM checkpoint export, pure-PyTorch model, and CUDA Arch B streamer. |
+| `wsm_weights.py`, `wsm_model.py`, `wsm_mesh.py`, `wsm_cuda/` | WSM checkpoint export, pure-PyTorch model, direct UV mesh stitcher, and CUDA mesh streamer. |
 | `winding/` | Shared winding solver, flattening, umbilicus, and scroll axis. |
 | `build.sh` | Builds the native executables, CT reader and CUDA streaming library. |
 | `config.py`, `plan.py`, `fetch.py`, `units.py` | Scan config, papyrus mask/unit planning, S3 slab fetch, and local trace loop. |

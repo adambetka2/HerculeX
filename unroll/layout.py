@@ -432,7 +432,7 @@ def main():
     ap.add_argument("--pieces", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--min-cm2", type=float, default=0.0)
-    ap.add_argument("--stride", type=float, default=8.0)
+    ap.add_argument("--stride", type=float, default=0.0)
     ap.add_argument("--bin-rad", type=float, default=0.05)
     ap.add_argument("--voxel-um", type=float, default=0.0)
     ap.add_argument("--render-scale", type=float, default=64.0)
@@ -452,6 +452,7 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     rec, pieces = load_pieces(args.pieces, args.min_cm2)
     args.voxel_um = args.voxel_um or float(rec["voxel_um"])
+    args.stride = args.stride or float(rec.get("stride") or 8.0)
     relabelled = []
     if args.consensus_rounds > 0:
         axis = load_axis(args.axis)

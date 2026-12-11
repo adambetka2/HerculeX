@@ -227,6 +227,7 @@ int main(int argc, char **argv) {
     text(at("runner/compiler_cuda/targets.sh"), "");
     text(at("unroll/winding/level_device.h"), "");
     executable(at("runtime/bin/libatlas-ct.so"), "#!/bin/sh\nexit 9\n");
+    executable(at("runtime/bin/libunroll-stream.so"), "#!/bin/sh\nexit 9\n");
     executable(at("run.sh"), "#!/bin/sh\nexec 2>&1\nexec \"$HX_AUDIT_SELF\" --fixture \"$@\"\n");
     executable(
         at("runtime/bin/unroll-trace"), "#!/bin/sh\nexec \"$HX_AUDIT_SELF\" --trace \"$@\"\n");
