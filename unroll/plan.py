@@ -28,7 +28,7 @@ def papyrus_mask(m7, depth):
     return mask
 
 
-def ct_scroll_mask(vol):
+def ct_scroll_mask(vol, depth=0.0):
     zero_frac = float((vol == 0).mean())
     if zero_frac >= 0.10:
         fg = vol > 0
@@ -45,8 +45,9 @@ def ct_scroll_mask(vol):
         if n == 0:
             continue
         sizes = ndi.sum(f, lab, range(1, n + 1))
-        mask[z] = lab == (1 + int(np.argmax(sizes)))
-    return ndi.binary_dilation(mask, iterations=1)
+        c = lab == (1 + int(np.argmax(sizes)))
+        mask[z] = ndi.distance_transform_edt(c) >= depth if depth > 0 else ndi.binary_dilation(c, iterations=1)
+    return mask
 
 
 def main():
@@ -54,7 +55,7 @@ def main():
     ap.add_argument("--m7-url", default="")
     ap.add_argument("--ct-url", default="")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--depth", type=float, default=13.0)
+    ap.add_argument("--depth", type=float, default=None)
     ap.add_argument("--z-anchor", type=int, default=0)
     ap.add_argument("--unit-z", type=int, default=768)
     ap.add_argument("--step", type=int, default=576)
@@ -70,11 +71,13 @@ def main():
         fetch_box(level4, ((0, shape[0]), (0, shape[1]), (0, shape[2])), cache, workers=16)
     vol = np.load(cache)
     if args.ct_url:
-        mask = ct_scroll_mask(vol)
+        depth = 0.0 if args.depth is None else args.depth
+        mask = ct_scroll_mask(vol, depth)
         kept_src = int(mask.sum())
     else:
+        depth = 13.0 if args.depth is None else args.depth
         m7 = vol > 0
-        mask = papyrus_mask(m7, args.depth)
+        mask = papyrus_mask(m7, depth)
         kept_src = int((m7 & mask).sum())
     np.save(os.path.join(args.out, "papyrus_mask_L4.npy"), mask)
     np.savez_compressed(

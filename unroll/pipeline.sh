@@ -27,7 +27,7 @@ Usage: ./run.sh unroll [--mode wsm|m7] SCROLL SCAN STAGE [ARGS]
   all [--from STAGE] [--rotate180]  run plan, trace, stitch, layout, root, read and page
   queue [--from STAGE] [--rotate180]  queue those stages on the job board with dependencies
 Settings: UNROLL_MODE (wsm or m7), UNROLL_WORK, UNROLL_RUNS, UNROLL_INK, UNROLL_PAGE, UNROLL_SURFACE, UNROLL_SET, UNROLL_ANCHOR,
-UNROLL_TRACE_ARGS (README.md).
+UNROLL_TRACE_ARGS, UNROLL_PLAN_DEPTH (README.md).
 EOF
     exit "${1:-2}"
 }
@@ -112,19 +112,23 @@ plan() {
     ./run.sh unroll.winding.umbilicus ready "$scroll" "$scan"
     python3 -I "$here/config.py" "$scroll" "$scan" --out "$work" "$@"
     if [ ! -s "$work/units_plan.json" ]; then
-        if [ "$UNROLL_MODE" = wsm ]; then
-            python3 -I "$here/plan.py" --ct-url "$(setting ct_url)" --out "$work"
+        local ct_src m7_src depth_args=()
+        ct_src=$(setting ct_url)
+        m7_src=$(setting m7_url)
+        if [ -n "${UNROLL_PLAN_DEPTH:-}" ]; then
+            depth_args=(--depth "$UNROLL_PLAN_DEPTH")
+        fi
+        if [ "$UNROLL_MODE" = m7 ] && [ "${UNROLL_M7_SOURCE:-published}" = published ] && [ -z "$m7_src" ]; then
+            echo "$scroll $scan has no published m7 prediction: pass --m7 URL" >&2
+            return 1
+        fi
+        if [ -n "$ct_src" ]; then
+            python3 -I "$here/plan.py" --ct-url "$ct_src" --out "$work" ${depth_args[@]+"${depth_args[@]}"}
+        elif [ -n "$m7_src" ]; then
+            python3 -I "$here/plan.py" --m7-url "$m7_src" --out "$work" ${depth_args[@]+"${depth_args[@]}"}
         else
-            local m7_src
-            m7_src=$(setting m7_url)
-            if [ -n "$m7_src" ]; then
-                python3 -I "$here/plan.py" --m7-url "$m7_src" --out "$work"
-            elif [ "${UNROLL_M7_SOURCE:-published}" = ct ]; then
-                python3 -I "$here/plan.py" --ct-url "$(setting ct_url)" --out "$work"
-            else
-                echo "$scroll $scan has no published m7 prediction: pass --m7 URL" >&2
-                return 1
-            fi
+            echo "$scroll $scan has no CT or m7 URL: pass --ct-url or --m7 URL" >&2
+            return 1
         fi
     fi
 }
