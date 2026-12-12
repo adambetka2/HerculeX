@@ -5,7 +5,7 @@ Runs the production ink stage over laid-out pieces and prefetches per-unit CT br
 ## Commands
 
 ```sh
-./run.sh unroll --mode level SCROLL SCAN read  # refresh layout if changed, then read ink
+./run.sh unroll SCROLL SCAN read  # read ink for a Trace root
 ./run.sh ink SCROLL [SCAN | --scan ID]              # read an existing layout
 ./run.sh fetch SCROLL [--scan ID]                   # prefetch CT bricks as units finish fitting
 ./run.sh ink.reading.unit_fetch SCROLL SCAN         # direct unit-fetch invocation

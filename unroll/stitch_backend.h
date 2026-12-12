@@ -40,7 +40,7 @@ STITCH_SHARED double stitch_phi(float theta, int32_t winding, int curl) {
 STITCH_SHARED int stitch_seam_near(
     const StitchSpot *sa, const StitchSpot *sb, float normal_reach, float *dist) {
     float ca = sa->nx * sb->nx + sa->ny * sb->ny + sa->nz * sb->nz;
-    if (ca < 0.88f)
+    if (ca < 0.75f)
         return 0;
     float vx = sb->x - sa->x, vy = sb->y - sa->y, vz = sb->z - sa->z;
     float d = sqrtf(vx * vx + vy * vy + vz * vz);
@@ -66,9 +66,9 @@ STITCH_SHARED int stitch_ray_near(
 
 STITCH_SHARED int stitch_edge_near(const StitchSpot *su, const StitchSpot *sv, int stride) {
     float max_dt = 2.05f * stride;
-    float max_dn = fminf(2.8f, 0.40f * stride);
+    float max_dn = fminf(3.6f, 0.45f * stride);
     float ca = su->nx * sv->nx + su->ny * sv->ny + su->nz * sv->nz;
-    if (ca < 0.82f)
+    if (ca < 0.65f)
         return 0;
     float vx = sv->x - su->x, vy = sv->y - su->y, vz = sv->z - su->z;
     float nax = su->nx + sv->nx, nay = su->ny + sv->ny, naz = su->nz + sv->nz;
@@ -81,7 +81,7 @@ STITCH_SHARED int stitch_edge_near(const StitchSpot *su, const StitchSpot *sv, i
     float dt = sqrtf(fmaxf(0.0f, d2 - dn * dn));
     if (dt > max_dt || dt < 0.12f * stride)
         return 0;
-    if (dn > max_dn || dn > 0.30f * dt + 0.8f)
+    if (dn > max_dn || dn > 0.45f * dt + 1.0f)
         return 0;
     return 1;
 }
@@ -89,7 +89,7 @@ STITCH_SHARED int stitch_edge_near(const StitchSpot *su, const StitchSpot *sv, i
 STITCH_SHARED int stitch_bridge_near(
     const StitchSpot *su, const StitchSpot *sv, int stride, int reach) {
     float ca = su->nx * sv->nx + su->ny * sv->ny + su->nz * sv->nz;
-    if (ca < 0.86f)
+    if (ca < 0.72f)
         return 0;
     float vx = sv->x - su->x, vy = sv->y - su->y, vz = sv->z - su->z;
     float nax = su->nx + sv->nx, nay = su->ny + sv->ny, naz = su->nz + sv->nz;
@@ -99,7 +99,7 @@ STITCH_SHARED int stitch_bridge_near(
     naz /= nl;
     float dn = fabsf(vx * nax + vy * nay + vz * naz);
     float d3 = sqrtf(vx * vx + vy * vy + vz * vz);
-    if (d3 > ((float)reach + 0.5f) * stride || dn > 2.8f)
+    if (d3 > ((float)reach + 0.5f) * stride || dn > 3.5f)
         return 0;
     return 1;
 }

@@ -9,13 +9,10 @@ HX_RAY_FN int ray_clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? h
 HX_RAY_FN int ray_seam(double a, double b) { return -(int)lrint((b - a) / (2.0 * M_PI)); }
 HX_RAY_FN int hx_gap_at(const HxRayGrid *g, int u, double bridge_reach, SEdge *out) {
     int count = 0;
-    const int8_t *ni8 = g->ni8;
     const Surfel *surfels = g->surfels;
     const int32_t *cell_first = g->cell_first;
     const int64_t *box = g->box;
     int X = g->X, Y = g->Y, Z = g->Z, GX = g->GX, GY = g->GY, GZ = g->GZ, stride = g->stride;
-    const int8_t *pi8 = g->pi8;
-    size_t vox = g->vox;
     const SEdge *edges = g->edges;
     const int32_t *adj_to = g->adj_to, *adj_eid = g->adj_eid;
     const int64_t *adj_off = g->adj_off;
@@ -73,28 +70,6 @@ HX_RAY_FN int hx_gap_at(const HxRayGrid *g, int u, double bridge_reach, SEdge *o
             pz += 2.0 * tz;
             if (px < 2 || px >= X - 2 || py < 2 || py >= Y - 2 || pz < 2 || pz >= Z - 2)
                 break;
-            if (ni8) {
-                size_t vi = ((size_t)(int)pz * Y + (int)py) * X + (int)px;
-                double nxi = ni8[vi] * (1.0 / 127.0);
-                double nyi = ni8[vox + vi] * (1.0 / 127.0);
-                double nzi = ni8[2 * vox + vi] * (1.0 / 127.0);
-                double nl = sqrt(nxi * nxi + nyi * nyi + nzi * nzi);
-                if (nl > 0.25) {
-                    nxi /= nl;
-                    nyi /= nl;
-                    nzi /= nl;
-                    double tn = tx * nxi + ty * nyi + tz * nzi;
-                    tx -= tn * nxi;
-                    ty -= tn * nyi;
-                    tz -= tn * nzi;
-                    double tl = sqrt(tx * tx + ty * ty + tz * tz);
-                    if (tl < 0.3)
-                        break;
-                    tx /= tl;
-                    ty /= tl;
-                    tz /= tl;
-                }
-            }
             if (dist < 0.9 * stride)
                 continue;
             int cz = ray_clamp((int)(pz / stride), 0, GZ - 1);
@@ -120,8 +95,6 @@ HX_RAY_FN int hx_gap_at(const HxRayGrid *g, int u, double bridge_reach, SEdge *o
         }
         if (hit_v >= 0) {
             const Surfel *sv = &surfels[hit_v];
-            if (pi8 && (su->cos_w * sv->cos_w + su->sin_w * sv->sin_w) < 0.25f)
-                continue;
             int32_t a = (int32_t)u < hit_v ? (int32_t)u : hit_v;
             int32_t b = (int32_t)u < hit_v ? hit_v : (int32_t)u;
             out[count++] = (SEdge){a, b, 0.35f * fminf(su->score, sv->score), 0, 1};
@@ -135,32 +108,16 @@ HX_RAY_FN int hx_normal_at(const HxRayGrid *g, int u, RayObs *out, PairI32 *pair
     const int32_t *cell_first = g->cell_first;
     const int64_t *box = g->box;
     int X = g->X, Y = g->Y, Z = g->Z, GX = g->GX, GY = g->GY, GZ = g->GZ, stride = g->stride;
-    const int8_t *pi8 = g->pi8;
-    size_t vox = g->vox;
     const Surfel *su = &surfels[u];
     double px = su->x - box[4], py = su->y - box[2], pz = su->z - box[0];
     double rx = su->nx, ry = su->ny, rz = su->nz;
     int hit_v = -1;
     float hit_t = 0.0f;
-    double hit_phase = 0.0;
-    double phase_acc = 0.0;
-    double prev_phi = pi8 ? atan2(su->sin_w, su->cos_w) : 0.0;
     int32_t last_mp = -1;
     for (double t = 2.5; t <= 44.0; t += 1.0) {
         double qx = px + t * rx, qy = py + t * ry, qz = pz + t * rz;
         if (qx < 1 || qx >= X - 1 || qy < 1 || qy >= Y - 1 || qz < 1 || qz >= Z - 1)
             break;
-        if (pi8 && hit_v < 0) {
-            size_t vi = ((size_t)(int)qz * Y + (int)qy) * X + (int)qx;
-            double cur_phi = atan2((double)pi8[vox + vi], (double)pi8[vi]);
-            double dphi = cur_phi - prev_phi;
-            if (dphi > M_PI)
-                dphi -= 2.0 * M_PI;
-            else if (dphi < -M_PI)
-                dphi += 2.0 * M_PI;
-            phase_acc += dphi;
-            prev_phi = cur_phi;
-        }
         int cz = ray_clamp((int)(qz / stride), 0, GZ - 1);
         int cy = ray_clamp((int)(qy / stride), 0, GY - 1);
         int cx = ray_clamp((int)(qx / stride), 0, GX - 1);
@@ -180,7 +137,6 @@ HX_RAY_FN int hx_normal_at(const HxRayGrid *g, int u, RayObs *out, PairI32 *pair
                 if (hit_v < 0 && proj <= 44.0) {
                     hit_v = v;
                     hit_t = (float)proj;
-                    hit_phase = phase_acc;
                 }
                 if (proj <= 28.0 && sv->patch != last_mp) {
                     last_mp = sv->patch;
@@ -192,8 +148,7 @@ HX_RAY_FN int hx_normal_at(const HxRayGrid *g, int u, RayObs *out, PairI32 *pair
         }
     }
     if (hit_v >= 0) {
-        *out =
-            (RayObs){su->patch, surfels[hit_v].patch, hit_t, (float)(hit_phase / (2.0 * M_PI)), 1};
+        *out = (RayObs){su->patch, surfels[hit_v].patch, hit_t, 0.0f, 1};
         return 1;
     }
     return 0;

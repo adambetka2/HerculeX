@@ -280,10 +280,14 @@ static json_object *syn_render_store(Arena *a, const SynScroll *scroll, json_obj
 
 #include "labels.c"
 
-int hx_synthetic_detector(
-    const char *store, const char *out, i64 planes, json_object *record, int gpu);
-json_object *hx_synthetic_level_fit(const char *unit, const char *out, const double *line,
-    size_t knots, int curl, float **positions);
+static int hx_synthetic_detector(
+    const char *store, const char *out, i64 planes, json_object *record, int gpu) {
+    return 1;
+}
+static json_object *hx_synthetic_level_fit(const char *unit, const char *out, const double *line,
+    size_t knots, int curl, float **positions) {
+    return NULL;
+}
 
 static int syn_band_command(int argc, char **argv) {
 #ifdef __APPLE__

@@ -20,8 +20,6 @@ The `runner` package drives pipeline execution on either lane: a resource-aware 
 | `disk.c`, `memory_trace.c`, `speed.c` | Disk reclamation audit, peak RSS profiler, and fixed-workload benchmarks. |
 | `check.c`, `lint.c`, `modules.c`, `native_ports.c` | Test runner, formatter/linter driver, `./run.sh list` registry, and port launcher. |
 
-*(Trace level-mode orchestration lives in `unroll/level_pipeline.c` and `unroll/schedule_{apple,cuda}/`.)*
-
 ## Commands and checks
 
 ```sh
@@ -32,26 +30,6 @@ The `runner` package drives pipeline execution on either lane: a resource-aware 
 ./run.sh check all                         # include GPU and Neural Engine tests
 ./run.sh check lint [--fix]                # format and lint C, CUDA, Python, shell, JS/HTML/CSS
 ```
-
-## Run Trace level mode
-
-Run `./run.sh unwrap --mode level SCROLL[:SCAN]` from the repository root.
-
-- **Apple lane:** Queues four dependent board jobs per scroll (`SCROLL-sheets`, `SCROLL-pieces`, `SCROLL-fetch`, `SCROLL-sheet`). `pieces` and `fetch` run concurrently after `sheets` finishes so CT downloads overlap CPU fitting.
-- **CUDA lane:** Runs all named scrolls in the foreground, writing logs to `runtime/logs/unwrap/`. One scroll runs sheet detection per GPU; a CPU fit pool processes detected units largest-first (1 fit per 3 cores and 8 GB RAM, up to 12 OpenMP threads); one ink read runs per GPU by default (`--reads-per-gpu N` overrides); two CPU publishers compose pages. Failed stages retry once.
-- **WSL 2:** Keep the repository inside the Linux filesystem, not `/mnt/c`.
-
-| Stage (`./run.sh unroll.level_pipeline run STAGE SCROLL [--scan ID]`) | Action | Resources |
-| --- | --- | --- |
-| `sheets` | Detect sheet nodes and fetch CT bricks. | GPU, link |
-| `pieces` | Solve winding levels, emit pieces, join seams, and fit the frame. | CPU |
-| `fetch` | Prefetch CT bricks as units finish fitting. Stops at completion, `HERCULEX_FETCH_AHEAD_GIB` (200), or `HERCULEX_FETCH_IDLE_HOURS` (1.5). | Link |
-| `layout` | Place pieces on one sheet. | CPU |
-| `ink` | Refresh layout if changed and run the selected ink model. | GPU, ANE, link |
-| `sheet` | Run `ink`, compose tiles, publish viewer page, and add start-page card. | GPU, ANE, link |
-| `all` | Run `sheets`, `pieces`, `fetch`, and `sheet` directly without the board. | All |
-
-Every stage resumes from completed units. Add `--band` to `sheets`, `pieces`, or `all` to process only a central band. Check progress with `./run.sh status SCROLL`, rebuild the unit index with `./run.sh unroll.level_pipeline index`, or republish an existing read with `./run.sh publish SCROLL SCAN`.
 
 ## Settings
 

@@ -2191,7 +2191,7 @@ int unit_finished(Arena *a, const char *unit, const char *method, char **same, i
     int done = record && json_object_object_get_ex(record, "method", &m) &&
         json_object_object_get_ex(record, "pieces", &pieces) &&
         json_object_is_type(pieces, json_type_array);
-    if (done) {
+    if (done && *method) {
         const char *recorded = json_object_get_string(m);
         int known = !strcmp(recorded, method);
         for (int k = 0; k < sames; k++) {
@@ -2244,19 +2244,8 @@ int follow_fetch(int argc, char **argv) {
         return 0;
     }
     stage_axis(&a, &g);
-    char *method = first_line(&a, (char *[]){"./run.sh", "unroll.winding.run_levels", "method", 0});
-    need(method != 0, "the level fit names no method");
-    char *same[256];
+    char *method = "", *same[1] = {0};
     int sames = 0;
-    Bytes aliases = exists("unroll/winding/same_output_methods.txt")
-        ? read_file(&a, "unroll/winding/same_output_methods.txt")
-        : (Bytes){0};
-    char *text = fmt(&a, "%.*s", (int)aliases.size, aliases.data), *word;
-    for (word = strsep(&text, " \n\t"); word && sames < 256; word = strsep(&text, " \n\t")) {
-        if (*word) {
-            same[sames++] = word;
-        }
-    }
     f64 budget = strtod(env("HERCULEX_FETCH_AHEAD_GIB", "200"), NULL) * GB;
     f64 idle = strtod(env("HERCULEX_FETCH_IDLE_HOURS", "1.5"), NULL) * 3600, last_new = now();
     const char *pieces = fmt(&a, "%s/pieces", g.base);
@@ -2452,14 +2441,18 @@ int weights_command(int argc, char **argv) {
                 fmt(&a, "%s/weights/ink/%s/%s", LIBRARY, PUBLISHED[k].name, PUBLISHED[k].file);
             printf("%-36s %-8s %s\n", PUBLISHED[k].title, exists(path) ? "ready" : "missing", path);
         }
+        const char *wsm = fmt(&a, "%s/weights/surface/wsm-v4.safetensors", LIBRARY);
         printf("%-36s %-8s %s\n", "stock Reader v3, tile reader state",
             exists(state) ? "ready" : "missing", state);
+        printf("%-36s %-8s %s\n", "WSM v4 (CUDA surface + winding)",
+            exists(wsm) ? "ready" : "missing", wsm);
         return 0;
     }
     int fetch = (argc == 1 || argc == 2) && !strcmp(argv[0], "fetch");
     int import = argc == 3 && !strcmp(argv[0], "import");
     need(fetch || import,
-        "usage: ./run.sh weights fetch [reader-v3|reader-pu-bhand|studio|studio-jeff]|import NAME "
+        "usage: ./run.sh weights fetch [reader-v3|reader-pu-bhand|studio|studio-jeff|wsm]|import "
+        "NAME "
         "FILE|status");
     const char *name = import ? argv[1] : argc == 2 ? argv[1] : STOCK_MODEL;
     const Published *p = 0;

@@ -90,23 +90,7 @@ static int published(const char *unit) {
 }
 
 static int current(const Fetch *fetch, const char *method) {
-    if (!method) {
-        return 0;
-    }
-    if (!strcmp(method, fetch->method)) {
-        return 1;
-    }
-    FILE *aliases = fopen("unroll/winding/same_output_methods.txt", "r");
-    if (!aliases) {
-        return 0;
-    }
-    char alias[32];
-    int found = 0;
-    while (!found && fscanf(aliases, "%31s", alias) == 1) {
-        found = !strcmp(alias, method);
-    }
-    fclose(aliases);
-    return found;
+    return method && (!fetch->method[0] || !strcmp(method, fetch->method));
 }
 
 static json_object *finished(const Fetch *fetch, const char *unit) {
@@ -726,27 +710,6 @@ static int run(int argc, char **argv, const char *method) {
     return status;
 }
 
-static int level_method(char *method, int size) {
-    char *arguments[] = {"./run.sh", "unroll.winding.run_levels", "method", NULL};
-    pid_t child;
-    int fd = command_output(arguments, &child);
-    if (fd < 0) {
-        return 0;
-    }
-    FILE *output = fdopen(fd, "r");
-    int available = output && fgets(method, size, output);
-    if (output) {
-        fclose(output);
-    } else {
-        close(fd);
-    }
-    if (!wait_success(child) || !available) {
-        return 0;
-    }
-    method[strcspn(method, "\r\n")] = 0;
-    return component(method);
-}
-
 static int prefetch_main(int argc, char **argv) {
     if (argc < 2 || !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h")) {
         puts("Usage: ./run.sh ink.reading.unit_fetch SCROLL SCAN\n"
@@ -756,12 +719,7 @@ static int prefetch_main(int argc, char **argv) {
     if (curl_global_init(CURL_GLOBAL_DEFAULT)) {
         return 1;
     }
-    char method[81];
-    if (!level_method(method, sizeof(method))) {
-        fputs("HerculeX: cannot obtain the level method for CT prefetch\n", stderr);
-        curl_global_cleanup();
-        return 1;
-    }
+    char method[81] = "";
     setvbuf(stdout, NULL, _IOLBF, 0);
     int status = !strcmp(argv[1], "run") ? run(argc - 2, argv + 2, method)
         : argc == 3                      ? scan(argv[1], argv[2], method, 0)

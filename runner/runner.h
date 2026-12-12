@@ -1,8 +1,3 @@
-int hx_unwrap_main(int argc, char **argv);
-int hx_pipeline_main(int argc, char **argv);
-int hx_sheet_main(int argc, char **argv);
-int hx_pipeline_status(int argc, char **argv);
-
 #include "native_ports.c"
 #include "lint.c"
 #include "lane.c"

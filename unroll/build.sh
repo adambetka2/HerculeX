@@ -67,9 +67,7 @@ build "$here/trace.c" "$outbin"/unroll-trace ${trace_device[@]+"${trace_device[@
 build "$here/stitch.c" "$outbin"/unroll-stitch ${stitch_device[@]+"${stitch_device[@]}"}
 "${CC:-cc}" -std=gnu11 -O3 -ffp-contract=off "$host_parallel" -I"unroll/winding/$lane" \
     "${cflags[@]}" "$here/layout.c" unroll/winding/scroll_axis.c "${ldflags[@]}" -lm -o "$outbin"/unroll-layout
-if [ "$(uname)" != Darwin ] && command -v nvcc >/dev/null 2>&1; then
-    build "$here/trace.c" "$outbin"/libunroll-stream.so -shared -fPIC "${trace_device[@]}"
-fi
+build "$here/trace.c" "$outbin"/libunroll-stream.so -shared -fPIC ${trace_device[@]+"${trace_device[@]}"}
 read -r -a ct_libs <<<"$(pkg-config --libs libcurl blosc zlib json-c)"
 "${CC:-cc}" -std=gnu11 -O3 -shared -fPIC "$host_parallel" -I"unroll/winding/$lane" \
     "${cflags[@]}" "$here/atlas_ct.c" "${ct_libs[@]}" -o "$outbin"/libatlas-ct.so

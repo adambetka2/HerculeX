@@ -1,13 +1,13 @@
 # unroll
 
-Trace 1.6 selects the surface with `./run.sh unwrap --mode level|m7`. `m7` is the default.
+Trace 1.6 selects the surface with `./run.sh unwrap --mode wsm|m7`. `wsm` is the default.
 
 | Mode | Surface | Layout |
 | --- | --- | --- |
-| `level` | Structure-tensor sheet nodes from CT, exact integer winding fit | Seam joins and per-scan frame. [Level mode](LEVEL.md) |
 | `m7` | Published m7 probabilities or native m7 inference from CT | Stitched slab graphs, one papyrus strip |
+| `wsm` | Windings Segmentation Model (dense winding heads + learned 49×49 mesh decoder) on Linux CUDA | Direct UV-stitched 5-voxel `tifxyz` pieces, one papyrus strip |
 
-The slab stages below apply to `m7`. The level mode uses the same Trace selector and keeps its per-scan output layout. [Level stages](LEVEL.md)
+Both modes share the same Trace stages and output layout. Fetch WSM weights with `./run.sh weights fetch wsm`.
 
 ## Prerequisites
 
@@ -57,7 +57,7 @@ Run a slab stage with `./run.sh unroll --mode m7 SCROLL SCAN STAGE [ARGS]`. The 
 
 | Stage | Action | Main outputs | Typical time (PHerc1545) |
 | --- | --- | --- | --- |
-| `plan [--m7 URL]` | Keep umbilicus, build papyrus mask, write unit plan. The mask drops m7 within `UNROLL_PLAN_DEPTH` level-4 voxels of the papyrus outline. | `WORK/{scan,axis,units_plan}.json`, `papyrus_mask_L4.*` | Minutes |
+| `plan [--m7 URL] [--ct-url URL]` | Keep umbilicus, build papyrus mask from CT (or m7 when no CT URL is present), write unit plan. | `WORK/{scan,axis,units_plan}.json`, `papyrus_mask_L4.*` | Minutes |
 | `trace [UNIT...]` | Stream masked probabilities into Trace on CUDA or prefetch slabs for the file reader. Skips completed units. | `WORK[/sets/SET]/graphs/UNIT/surfels.bin`, `units/UNIT/record.json` | Historical m7 file path took ~15 min/unit on M1 Pro |
 | `colab SESSION [UNIT...]` | Pack sources and trace published m7 units on a Colab runtime. | Remote graphs | 15–90 min/unit (Colab CPU High-RAM) |
 | `colab-fetch SESSION` | Pull completed graphs from Colab. | `WORK/graphs/`, `units/`, `logs/` | Minutes |
@@ -69,7 +69,7 @@ Run a slab stage with `./run.sh unroll --mode m7 SCROLL SCAN STAGE [ARGS]`. The 
 | `page` | Compose tiles, publish viewer page, add start-page card. | `RUNS/root/website/`, `RUNS/faces/` | 5 min |
 | `all` / `queue` | Run or queue all stages (`--from STAGE`, `--rotate180`). | `WORK` and `RUNS` | — |
 
-`unroll-trace`, `unroll-stitch`, and `unroll-layout` rebuild when their sources change. `unroll-trace --field DIR` accepts external model predictions (`surface.npy`, plus optional `barrier.npy`, `normals.npy`, `phase.npy`, `aff.npy`, `spacing.npy`). GPU flattening, texture interpolation, and changes to inference precision or tile placement have quantitative comparison tests. [Apple and CUDA backends](GPU_PIPELINE.md)
+`unroll-trace`, `unroll-stitch`, and `unroll-layout` rebuild when their sources change. `unroll-trace --field DIR` accepts external `surface.npy` predictions. GPU flattening, texture interpolation, and changes to inference precision or tile placement have quantitative comparison tests. [Apple and CUDA backends](GPU_PIPELINE.md)
 
 ## Settings
 
@@ -79,7 +79,7 @@ Run a slab stage with `./run.sh unroll --mode m7 SCROLL SCAN STAGE [ARGS]`. The 
 | `UNROLL_RUNS` | `data/outputs/runs/unroll/SCROLL-SCAN` | Run directory (pieces, layout, HerculeX root, bricks, faces). |
 | `UNROLL_INK` | `reader-v3` | Ink model for `read` and `page` (see `./run.sh models`). |
 | `HERCULEX_BRICKS` | `RUNS/bricks` | Put temporary level-0 CT stores on a drive with room for the current and next bands. |
-| `UNROLL_MODE` | `m7` | Select `m7` or `level`. The command-line selector takes precedence. |
+| `UNROLL_MODE` | `wsm` | Select `wsm` or `m7`. The command-line selector takes precedence. |
 | `UNROLL_M7_SOURCE` | `published` | Select `ct` to run native m7. Its graphs and runs use the `m7-ct` suffix. |
 | `UNROLL_TRACE_IO` | `auto` | CUDA accepts `stream` or `file` for published m7. Apple prefetches sparse slabs and reuses the previous slab's overlapping Zarr chunks. |
 | `UNROLL_LAYOUT` | `native` | Select `python` for the reference strip layout. |
@@ -89,7 +89,7 @@ Run a slab stage with `./run.sh unroll --mode m7 SCROLL SCAN STAGE [ARGS]`. The 
 | `UNROLL_SET` | unset | Stores unit graphs and logs under `WORK/sets/NAME` to compare trace sets. |
 | `UNROLL_ANCHOR` | `0` | Set to `1` to seed each unit's turns from previously traced neighbors (off by default: increases seam agreement but splits side-by-side pieces). |
 | `UNROLL_TRACE_ARGS` | unset | Extra arguments passed to `unroll-trace` (use `WORK/trace_args.txt` for Colab). |
-| `UNROLL_PLAN_DEPTH` | `5` | Width, in level-4 voxels (16 scan voxels, 0.75 mm at 9.36 µm), of the band that `plan` trims inside the papyrus outline before tracing and stitching. `plan` keeps an existing `WORK/units_plan.json`; delete it to rebuild the mask (every unit is then traced again). |
+| `UNROLL_PLAN_DEPTH` | `0` (CT) / `13` (m7 fallback) | Width, in level-4 voxels (16 scan voxels), that `plan` trims inside the scroll outline before tracing and stitching. `plan` builds the mask from CT when available (`0` keeps all outer wraps while dropping the outside-CT m7 artifact ring); the m7-only fallback trims `13` to strip closed outside-CT rings. `plan` keeps an existing `WORK/units_plan.json`; delete it to rebuild the mask. |
 | `OMP_WAIT_POLICY` | `PASSIVE` | Prevents OpenMP spin-waiting under shared load on Linux. |
 | `STITCH_GPU` | `1` | Set to `0` for CPU stitching. `STITCH_CUDA` remains an alias. |
 | `STITCH_FLATTEN` | `gpu` on CUDA | Set to `cpu` for reference flattening. |
@@ -131,7 +131,8 @@ Common tunable flags: `stitch --bridge N` (default `3` grid cells = 24 voxels), 
 | `trace.c`, `trace_apple/`, `trace_cuda/` | Tiled crest extraction and slab graphs. |
 | `stitch.c`, `stitch_apple/`, `stitch_cuda/` | Inter-slab matching, winding reconciliation and surface emission. |
 | `m7_apple/`, `m7_cuda/` | Native m7 inference backends. |
-| `detection/`, `winding/`, `level_layout/` | CT detector, shared winding solver and level layout. |
+| `wsm_weights.py`, `wsm_model.py`, `wsm_mesh.py`, `wsm_cuda/` | WSM checkpoint export, pure-PyTorch model, direct UV mesh stitcher, and CUDA mesh streamer. |
+| `winding/` | Shared winding solver, flattening, umbilicus, and scroll axis. |
 | `build.sh` | Builds the native executables, CT reader and CUDA streaming library. |
 | `config.py`, `plan.py`, `fetch.py`, `units.py` | Scan config, papyrus mask/unit planning, S3 slab fetch, and local trace loop. |
 | `layout.c`, `layout.py`, `preview.py`, `root.py` | Native and reference strip layout, CT-atlas preview, and HerculeX outputs-root adapter. |

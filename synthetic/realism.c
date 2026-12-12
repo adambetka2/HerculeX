@@ -505,8 +505,21 @@ static json_object *realism_compare(
 }
 
 #include "../scans/chunks/cached_ct.h"
+#define HX_NODE_STORE_LOCAL
+#include "../storage/node_store.c"
+#undef HX_NODE_STORE_LOCAL
 
-int hx_synthetic_raw_nodes(const char *unit, void **nodes, int32_t **cells, size_t *count);
+static int hx_synthetic_raw_nodes(const char *unit, void **nodes, int32_t **cells, size_t *count) {
+    size_t n = 0;
+    if (hx_node_read(unit, nodes, count)) {
+        return 1;
+    }
+    if (hx_cell_read(unit, cells, &n) || n != *count) {
+        free(*nodes);
+        return 1;
+    }
+    return 0;
+}
 
 typedef struct {
     float x, y, z;
